@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Update
@@ -77,7 +78,8 @@ fun MoreScreen(
     onCheckUpdate: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
-    onSelectStartPage: (StartPage) -> Unit
+    onSelectStartPage: (StartPage) -> Unit,
+    onOpenFeedback: () -> Unit
 ) {
     val context = LocalContext.current
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -175,6 +177,12 @@ fun MoreScreen(
                         icon = Icons.AutoMirrored.Filled.MenuBook,
                         title = "使用指南",
                         onClick = { openUrl(USER_GUIDE_URL) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    MoreMenuRow(
+                        icon = Icons.Default.Feedback,
+                        title = "问题反馈与建议",
+                        onClick = onOpenFeedback
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     MoreMenuRow(
@@ -294,7 +302,7 @@ fun MoreScreen(
                         text = "• Kotlin & kotlinx.serialization & Coroutines (Apache-2.0)\n" +
                             "• AndroidX Jetpack Compose & Material 3 (Apache-2.0)\n" +
                             "• AndroidX Room SQLite Persistence (Apache-2.0)\n" +
-                            "• Google ML Kit Chinese Text Recognition (端侧离线识别组件)",
+                            "• Microsoft ONNX Runtime (MIT) & PaddleOCR PP-OCRv4 (Apache-2.0)",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

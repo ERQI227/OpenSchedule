@@ -132,7 +132,8 @@ enum class MineSubPage {
     REMINDER,
     MANAGE_SCHEDULES,
     ALL_COURSES,
-    MORE
+    MORE,
+    FEEDBACK
 }
 
 /** 课程导入导出聚合页内部标签 */
@@ -216,7 +217,11 @@ fun MineTabRoot(
     onCommitOcrDrafts: (ImportStrategy, String?, String?, Int?) -> Unit
 ) {
     BackHandler(enabled = subPage != MineSubPage.HOME) {
-        onNavigateSubPage(MineSubPage.HOME)
+        if (subPage == MineSubPage.FEEDBACK) {
+            onNavigateSubPage(MineSubPage.MORE)
+        } else {
+            onNavigateSubPage(MineSubPage.HOME)
+        }
     }
 
     when (subPage) {
@@ -310,7 +315,13 @@ fun MineTabRoot(
             onCheckUpdate = onCheckUpdate,
             onDismissUpdateDialog = onDismissUpdateDialog,
             onSelectThemeMode = onSelectThemeMode,
-            onSelectStartPage = onSelectStartPage
+            onSelectStartPage = onSelectStartPage,
+            onOpenFeedback = { onNavigateSubPage(MineSubPage.FEEDBACK) }
+        )
+
+        MineSubPage.FEEDBACK -> FeedbackScreen(
+            onBack = { onNavigateSubPage(MineSubPage.MORE) },
+            onShowMessage = onShowMessage
         )
     }
 }
