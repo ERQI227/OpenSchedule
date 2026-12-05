@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">简时课表</string>
+    <string name="widget_today_label">今日课表（4×2）</string>
+    <string name="widget_today_description">宽屏查看今日全部课程、上课时间与教室地点（支持滚动与深浅色）</string>
+    <string name="widget_today_compact_label">今日课表（2×2）</string>
+    <string name="widget_today_compact_description">2×2 紧凑方格查看今日全部课程列表（支持上下滚动）</string>
+    <string name="widget_next_label">下节课</string>
+    <string name="widget_next_description">紧凑卡片展示最近一节待上或进行中的课程与教室</string>
 </resources>

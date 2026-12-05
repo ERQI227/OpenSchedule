@@ -11,28 +11,39 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +51,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,39 +73,46 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.openschedule.core.model.ImportStrategy
 import io.github.openschedule.core.model.WeekUtils
 import io.github.openschedule.ocr.provider.DraftStatus
 import io.github.openschedule.ocr.provider.NormalizedBox
-import io.github.openschedule.ocr.provider.OcrProviderMode
 import io.github.openschedule.ocr.provider.ParsedSessionDraft
-import io.github.openschedule.ocr.provider.RemoteApiConfig
 import io.github.openschedule.ui.OcrFilterMode
 import io.github.openschedule.ui.OcrUiState
+import io.github.openschedule.ui.mine.ChineseDatePickerDialog
+import io.github.openschedule.ui.mine.ScheduleDatePickerRow
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
 
 /**
- * OCR 图片识别与上下分屏可视化校对界面：
- * - 支持端侧纯离线模式（默认）与预留 BYOK 云端 API 配置入口
- * - 上半区原图缩放 + 红框高亮定位当前选中课程
- * - 下半区支持状态筛选、批量偏移星期列、单项编辑、一键拆课及阻断入库门禁
+ * 纯本地离线 OCR 图片识别与可视化校对界面：
+ * - 100% 端侧 ML Kit 离线识别（自动切割表格线 + 逐格放大）
+ * - 点击「新建课表入库」弹窗自定义课表名称、开学日期（支持按当前周一键校准）与总周数
+ * - 入库成功或点击「清空列表」后彻底清空待确认列表与状态
  */
 @Composable
 fun OcrProofreadScreen(
     state: OcrUiState,
-    onSelectMode: (OcrProviderMode) -> Unit,
-    onUpdateRemoteConfig: (RemoteApiConfig) -> Unit,
-    onRunOcr: (Bitmap?) -> Unit,
+    defaultStartDate: String,
+    defaultTotalWeeks: Int,
+    onRunOcr: (Bitmap) -> Unit,
+    onClearOcrResults: () -> Unit,
     onSelectDraft: (String) -> Unit,
     onSetFilter: (OcrFilterMode) -> Unit,
     onShiftDays: (Int) -> Unit,
-    onUpdateDraft: (ParsedSessionDraft) -> Unit,
+    onUpdateDraft: (ParsedSessionDraft, Boolean) -> Unit,
     onSplitDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
-    onCommitDrafts: (ImportStrategy) -> Unit
+    onCommitDrafts: (ImportStrategy, String?, String?, Int?) -> Unit
 ) {
     val context = LocalContext.current
-    var showApiConfig by remember { mutableStateOf(false) }
+    var showImagePreview by remember { mutableStateOf(true) }
+    var showCreateScheduleDialog by remember { mutableStateOf(false) }
     var editingDraft by remember { mutableStateOf<ParsedSessionDraft?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -104,52 +122,42 @@ fun OcrProofreadScreen(
             val bitmap = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
             }.getOrNull()
-            onRunOcr(bitmap)
+            if (bitmap != null) {
+                showImagePreview = true
+                onRunOcr(bitmap)
+            }
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 顶部引擎切换与图片入口
+        // 1. 极简顶部单行操作栏：本地离线说明 + 选图按钮
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("OCR 图片识别与校对", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            TextButton(onClick = { showApiConfig = !showApiConfig }) {
-                Text(if (showApiConfig) "收起 API 接口" else "预留 API 接口")
-            }
-        }
-
-        if (showApiConfig) {
-            RemoteApiConfigCard(
-                selectedMode = state.selectedMode,
-                config = state.remoteApiConfig,
-                onSelectMode = onSelectMode,
-                onUpdateConfig = onUpdateRemoteConfig
+            Text(
+                text = "端侧离线 PP-OCRv4（简体中文专用）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+            Spacer(modifier = Modifier.width(8.dp))
             Button(
-                modifier = Modifier.weight(1f),
-                onClick = { imagePicker.launch("image/*") }
+                onClick = { imagePicker.launch("image/*") },
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(36.dp)
             ) {
-                Text("选择课表截图")
-            }
-            OutlinedButton(
-                modifier = Modifier.weight(1f),
-                onClick = { onRunOcr(null) }
-            ) {
-                Text("运行离线演示样本")
+                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("选择课表截图", style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
         }
 
@@ -158,34 +166,72 @@ fun OcrProofreadScreen(
         }
 
         state.errorMessage?.let { err ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                Text(text = err, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = err,
+                    modifier = Modifier.padding(10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
             }
         }
 
+        // 2. 空态展示
         if (state.drafts.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                state.previewBitmap?.let { bmp ->
+                    OriginalImagePreviewBox(
+                        bitmap = bmp,
+                        highlightBox = null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
                 Text(
-                    text = "请选择清晰教务课表截图，或点击「运行离线演示样本」体验可视化校对闭环。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = if (state.isRecognizing) {
+                        "正在自动切割表格并逐格放大识别，请稍候..."
+                    } else {
+                        "点击右上角「选择课表截图」导入教务课表图片\n支持纯本地离线识别与可视化逐项校对"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp)
                 )
             }
             return@Column
         }
 
-        // 上半区：原图/坐标预览画布（支持双指缩放 + 当前课程红框定位）
+        // 3. 可一键收起的原图对照区
         val selectedDraft = state.drafts.firstOrNull { it.draftId == state.selectedDraftId }
-        OriginalImagePreviewBox(
-            bitmap = state.previewBitmap,
-            highlightBox = selectedDraft?.sourceBox,
+        if (showImagePreview && state.previewBitmap != null) {
+            OriginalImagePreviewBox(
+                bitmap = state.previewBitmap,
+                highlightBox = selectedDraft?.sourceBox,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(185.dp)
+            )
+        }
+
+        // 4. 紧凑单行横向滑动工具条
+        val errorCount = state.drafts.count { it.status == DraftStatus.ERROR }
+        val warningCount = state.drafts.count { it.status == DraftStatus.WARNING }
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.36f)
-        )
-
-        // 校对筛选胶囊与快捷纠偏工具条
-        Row(
-            modifier = Modifier.fillMaxWidth(),
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -194,35 +240,55 @@ fun OcrProofreadScreen(
                 onClick = { onSetFilter(OcrFilterMode.ALL) },
                 label = { Text("全部(${state.drafts.size})") }
             )
-            FilterChip(
-                selected = state.filterMode == OcrFilterMode.ERRORS,
-                onClick = { onSetFilter(OcrFilterMode.ERRORS) },
-                label = { Text("错误(${state.drafts.count { it.status == DraftStatus.ERROR }})") }
-            )
-            FilterChip(
-                selected = state.filterMode == OcrFilterMode.WARNINGS,
-                onClick = { onSetFilter(OcrFilterMode.WARNINGS) },
-                label = { Text("待确认(${state.drafts.count { it.status == DraftStatus.WARNING }})") }
+            if (errorCount > 0) {
+                FilterChip(
+                    selected = state.filterMode == OcrFilterMode.ERRORS,
+                    onClick = { onSetFilter(OcrFilterMode.ERRORS) },
+                    label = { Text("错误($errorCount)") }
+                )
+            }
+            if (warningCount > 0) {
+                FilterChip(
+                    selected = state.filterMode == OcrFilterMode.WARNINGS,
+                    onClick = { onSetFilter(OcrFilterMode.WARNINGS) },
+                    label = { Text("待确认($warningCount)") }
+                )
+            }
+            if (state.previewBitmap != null) {
+                AssistChip(
+                    onClick = { showImagePreview = !showImagePreview },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (showImagePreview) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(if (showImagePreview) "收起原图" else "展开原图") }
+                )
+            }
+            AssistChip(onClick = { onShiftDays(-1) }, label = { Text("← 星期左移") })
+            AssistChip(onClick = { onShiftDays(+1) }, label = { Text("星期右移 →") })
+            AssistChip(onClick = onClearOcrResults, label = { Text("清空列表") })
+        }
+
+        if (state.detectedStartDate != null || state.detectedTotalWeeks != null) {
+            Text(
+                text = "已识别学期信息：" +
+                    listOfNotNull(
+                        state.detectedStartDate?.let { "开学 $it" },
+                        state.detectedTotalWeeks?.let { "共 $it 周" }
+                    ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(onClick = { onShiftDays(-1) }, modifier = Modifier.weight(1f)) {
-                Text("星期整体左移 ←")
-            }
-            OutlinedButton(onClick = { onShiftDays(+1) }, modifier = Modifier.weight(1f)) {
-                Text("星期整体右移 →")
-            }
-        }
-
-        // 下半区：结构化校对清单
+        // 5. 校对课程清单
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.64f),
+                .weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(state.filteredDrafts, key = { it.draftId }) { draft ->
@@ -239,7 +305,7 @@ fun OcrProofreadScreen(
                         .border(if (isSelected) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
                         .clickable { onSelectDraft(draft.draftId) }
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -249,27 +315,34 @@ fun OcrProofreadScreen(
                                 Text(
                                     text = draft.courseName.ifBlank { "【缺少课程名】" },
                                     fontWeight = FontWeight.Bold,
-                                    color = if (draft.status == DraftStatus.ERROR) MaterialTheme.colorScheme.error else Color.Unspecified
+                                    color = if (draft.status == DraftStatus.ERROR) MaterialTheme.colorScheme.error else Color.Unspecified,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "${WeekUtils.dayOfWeekName(draft.dayOfWeek)} 第${draft.startNode}-${draft.endNode}节 · ${WeekUtils.formatWeeks(draft.weeks)}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    text = "地点：${draft.location.ifBlank { "未识别" }} · 教师：${draft.teacher.ifBlank { "未识别" }} · 置信度 ${(draft.confidence * 100).toInt()}%",
+                                    text = listOfNotNull(
+                                        draft.location.takeIf { it.isNotBlank() }?.let { "@$it" },
+                                        draft.teacher.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ").ifBlank { "地点/教师未识别" },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Row {
-                                IconButton(onClick = { editingDraft = draft }) {
-                                    Icon(Icons.Default.Edit, contentDescription = "编辑")
+                                IconButton(onClick = { editingDraft = draft }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Default.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onSplitDraft(draft.draftId) }) {
-                                    Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = "一键拆分为两门课")
+                                IconButton(onClick = { onSplitDraft(draft.draftId) }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = "拆课", modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onDeleteDraft(draft.draftId) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "删除")
+                                IconButton(onClick = { onDeleteDraft(draft.draftId) }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -285,7 +358,7 @@ fun OcrProofreadScreen(
             }
         }
 
-        // 底部入库门禁按钮
+        // 6. 底部固定双入库按钮
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -293,40 +366,54 @@ fun OcrProofreadScreen(
             Button(
                 modifier = Modifier.weight(1f),
                 enabled = !state.hasBlockerError,
-                onClick = { onCommitDrafts(ImportStrategy.NEW_SCHEDULE) }
+                onClick = { showCreateScheduleDialog = true }
             ) {
-                Text(if (state.hasBlockerError) "请先修正红色错误项" else "新建课表入库")
+                Text(if (state.hasBlockerError) "请先修正错误项" else "新建课表入库")
             }
             OutlinedButton(
                 modifier = Modifier.weight(1f),
                 enabled = !state.hasBlockerError,
-                onClick = { onCommitDrafts(ImportStrategy.MERGE_CURRENT) }
+                onClick = { onCommitDrafts(ImportStrategy.MERGE_CURRENT, null, null, null) }
             ) {
                 Text("合并至当前课表")
             }
         }
     }
 
+    if (showCreateScheduleDialog) {
+        CreateRecognizedScheduleDialog(
+            initialStartDate = state.detectedStartDate ?: defaultStartDate,
+            initialTotalWeeks = state.detectedTotalWeeks ?: defaultTotalWeeks,
+            onDismiss = { showCreateScheduleDialog = false },
+            onConfirm = { name, startDate, totalWeeks ->
+                showCreateScheduleDialog = false
+                onCommitDrafts(ImportStrategy.NEW_SCHEDULE, name, startDate, totalWeeks)
+            }
+        )
+    }
+
     editingDraft?.let { target ->
         OcrDraftEditDialog(
             draft = target,
             onDismiss = { editingDraft = null },
-            onSave = {
-                onUpdateDraft(it)
+            onSave = { updated, syncTeacher ->
+                onUpdateDraft(updated, syncTeacher)
                 editingDraft = null
             }
         )
     }
 }
 
+/** 原图等比预览画布：保持原图真实长宽比不拉伸变形，红框精确贴合原图绘制区域 */
 @Composable
 private fun OriginalImagePreviewBox(
-    bitmap: Bitmap?,
+    bitmap: Bitmap,
     highlightBox: NormalizedBox?,
     modifier: Modifier = Modifier
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    val ratio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0.4f, 3.0f)
 
     Box(
         modifier = modifier
@@ -342,7 +429,7 @@ private fun OriginalImagePreviewBox(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .aspectRatio(ratio)
                 .graphicsLayer(
                     scaleX = scale,
                     scaleY = scale,
@@ -350,51 +437,24 @@ private fun OriginalImagePreviewBox(
                     translationY = offset.y
                 )
         ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "待校对原课表图",
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                // 演示样本无实图时绘制轻量示意网格
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    for (c in 1..5) {
-                        val x = size.width * (0.10f + c * 0.16f)
-                        drawLine(Color.Gray.copy(alpha = 0.25f), Offset(x, 0f), Offset(x, size.height), 1f)
-                    }
-                    for (r in 1..8) {
-                        val y = size.height * (0.10f + r * 0.10f)
-                        drawLine(Color.Gray.copy(alpha = 0.25f), Offset(0f, y), Offset(size.width, y), 1f)
-                    }
-                }
-                Text(
-                    text = "原图定位预览区（支持双指缩放，红框指示当前选中课程坐标）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(6.dp)
-                )
-            }
-
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "待校对原课表图",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
             if (highlightBox != null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val left = highlightBox.left * size.width
                     val top = highlightBox.top * size.height
                     val w = highlightBox.width * size.width
                     val h = highlightBox.height * size.height
-                    drawRect(
-                        color = Color(0x33EF4444),
-                        topLeft = Offset(left, top),
-                        size = Size(w, h)
-                    )
+                    drawRect(color = Color(0x33EF4444), topLeft = Offset(left, top), size = Size(w, h))
                     drawRect(
                         color = Color(0xFFEF4444),
                         topLeft = Offset(left, top),
                         size = Size(w, h),
-                        style = Stroke(width = 4f)
+                        style = Stroke(width = 3.5f)
                     )
                 }
             }
@@ -402,52 +462,140 @@ private fun OriginalImagePreviewBox(
     }
 }
 
+/** 入库前自定义新建课表名称、总周数与可视化中文年月历开学日期选择弹窗 */
 @Composable
-private fun RemoteApiConfigCard(
-    selectedMode: OcrProviderMode,
-    config: RemoteApiConfig,
-    onSelectMode: (OcrProviderMode) -> Unit,
-    onUpdateConfig: (RemoteApiConfig) -> Unit
+private fun CreateRecognizedScheduleDialog(
+    initialStartDate: String,
+    initialTotalWeeks: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, startDate: String, totalWeeks: Int) -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    val parsedInitialDate = remember(initialStartDate) {
+        runCatching { LocalDate.parse(initialStartDate) }.getOrElse {
+            LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        }
+    }
+    var name by remember { mutableStateOf("新识别课表") }
+    var pickedStartDate by remember { mutableStateOf(parsedInitialDate) }
+    var totalWeeksText by remember { mutableStateOf(initialTotalWeeks.toString()) }
+    var currentWeekText by remember {
+        mutableStateOf(WeekUtils.currentWeekIndex(parsedInitialDate.toString(), totalWeeks = initialTotalWeeks).toString())
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "新建课表设置",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("启用预留云端 API 接口（BYOK）", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "默认关闭以保持 100% 本地离线；开启后可接入自定义云端 OCR/VLM",
-                        style = MaterialTheme.typography.labelSmall
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("课表名称*") },
+                    placeholder = { Text("例如：2026 秋季学期") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                ScheduleDatePickerRow(
+                    date = pickedStartDate,
+                    onClick = { showDatePicker = true }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = currentWeekText,
+                        onValueChange = { input ->
+                            if (input.all { ch -> ch.isDigit() } && input.length <= 2) {
+                                currentWeekText = input
+                                val w = input.toIntOrNull()
+                                if (w != null && w in 1..30) {
+                                    val thisMonday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                                    pickedStartDate = thisMonday.minusWeeks((w - 1).toLong())
+                                }
+                            }
+                        },
+                        label = { Text("当前周次") },
+                        suffix = { Text("周") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = totalWeeksText,
+                        onValueChange = { input ->
+                            if (input.all { ch -> ch.isDigit() } && input.length <= 2) {
+                                totalWeeksText = input
+                            }
+                        },
+                        label = { Text("总周数") },
+                        suffix = { Text("周") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Switch(
-                    checked = selectedMode == OcrProviderMode.REMOTE_API_BYOK,
-                    onCheckedChange = { useRemote ->
-                        onSelectMode(if (useRemote) OcrProviderMode.REMOTE_API_BYOK else OcrProviderMode.LOCAL_OFFLINE)
-                        onUpdateConfig(config.copy(enabled = useRemote))
-                    }
-                )
-            }
-            if (selectedMode == OcrProviderMode.REMOTE_API_BYOK) {
-                OutlinedTextField(
-                    value = config.endpointUrl,
-                    onValueChange = { onUpdateConfig(config.copy(endpointUrl = it)) },
-                    label = { Text("API Endpoint URL") },
-                    singleLine = true,
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = config.apiKey,
-                    onValueChange = { onUpdateConfig(config.copy(apiKey = it)) },
-                    label = { Text("API Key（仅保存在本地）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    Text(
+                        text = "点选开学日期或填写当前周次会自动联动校准，确保本周课程准确显示。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                onClick = {
+                    val safeTotal = (totalWeeksText.toIntOrNull() ?: initialTotalWeeks).coerceIn(1, 30)
+                    onConfirm(name.trim(), pickedStartDate.toString(), safeTotal)
+                }
+            ) {
+                Text("确认建表")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
+    )
+
+    if (showDatePicker) {
+        ChineseDatePickerDialog(
+            title = "选择日期",
+            initialDate = pickedStartDate,
+            onDismiss = { showDatePicker = false },
+            onConfirm = { picked ->
+                pickedStartDate = picked
+                val safeTotal = (totalWeeksText.toIntOrNull() ?: initialTotalWeeks).coerceIn(1, 30)
+                currentWeekText = WeekUtils.currentWeekIndex(picked.toString(), totalWeeks = safeTotal).toString()
+                showDatePicker = false
+            }
+        )
     }
 }
 
@@ -455,7 +603,7 @@ private fun RemoteApiConfigCard(
 private fun OcrDraftEditDialog(
     draft: ParsedSessionDraft,
     onDismiss: () -> Unit,
-    onSave: (ParsedSessionDraft) -> Unit
+    onSave: (ParsedSessionDraft, Boolean) -> Unit
 ) {
     var name by remember { mutableStateOf(draft.courseName) }
     var teacher by remember { mutableStateOf(draft.teacher) }
@@ -464,6 +612,7 @@ private fun OcrDraftEditDialog(
     var startNodeText by remember { mutableStateOf(draft.startNode.toString()) }
     var endNodeText by remember { mutableStateOf(draft.endNode.toString()) }
     var weeksText by remember { mutableStateOf(draft.weeks.joinToString(",")) }
+    var syncSameCourseTeacher by remember { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -476,6 +625,22 @@ private fun OcrDraftEditDialog(
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("课程名*") }, singleLine = true)
                 OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("教室地点") }, singleLine = true)
                 OutlinedTextField(value = teacher, onValueChange = { teacher = it }, label = { Text("授课教师") }, singleLine = true)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { syncSameCourseTeacher = !syncSameCourseTeacher },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = syncSameCourseTeacher,
+                        onCheckedChange = { syncSameCourseTeacher = it }
+                    )
+                    Text(
+                        text = "同步更新同名课程的授课教师",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = dayText, onValueChange = { dayText = it }, label = { Text("星期") }, modifier = Modifier.weight(1f), singleLine = true)
                     OutlinedTextField(value = startNodeText, onValueChange = { startNodeText = it }, label = { Text("开始节") }, modifier = Modifier.weight(1f), singleLine = true)
@@ -503,7 +668,8 @@ private fun OcrDraftEditDialog(
                         weeks = parsedWeeks,
                         confidence = 1.0f,
                         notes = emptyList()
-                    )
+                    ),
+                    syncSameCourseTeacher
                 )
             }) {
                 Text("确认修正")

@@ -1,0 +1,777 @@
+package io.github.openschedule.ui.mine
+
+import android.Manifest
+import android.app.AlarmManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.openschedule.data.ReminderAlertStyle
+import io.github.openschedule.data.ReminderSettings
+import io.github.openschedule.reminder.PlannedReminderPreview
+import io.github.openschedule.reminder.ReminderKind
+
+/** 完善版课程提醒设置页：权限与保活自检、课前提醒、每日早晚汇总、提示样式与未来 7 天提醒队列预览 */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun ReminderSettingsScreen(
+    settings: ReminderSettings,
+    upcomingReminders: List<PlannedReminderPreview>,
+    onBack: () -> Unit,
+    onUpdateSettings: (ReminderSettings) -> Unit,
+    onRefreshReminders: () -> Unit,
+    onSendTestReminder: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var customMinutesText by remember(settings.minutesBefore) {
+        mutableStateOf(settings.minutesBefore.toString())
+    }
+    var permissionRefreshTick by remember { mutableIntStateOf(0) }
+    var editingSummaryTimeTarget by remember { mutableStateOf<String?>(null) } // "morning" or "evening"
+
+    // 从系统设置页返回时自动重检权限状态
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationGranted = remember(permissionRefreshTick) {
+        val postGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        postGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    val exactAlarmGranted = remember(permissionRefreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+    val batteryUnrestricted = remember(permissionRefreshTick) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    var pendingToggleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permissionRefreshTick += 1
+        if (granted) {
+            pendingToggleAction?.invoke()
+        } else {
+            onShowMessage("未授予通知权限，请点击上方「通知权限」前往系统设置开启")
+        }
+        pendingToggleAction = null
+    }
+
+    fun ensureNotificationThen(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingToggleAction = action
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        action()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("课程提醒设置") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. 系统权限与准时保活自检卡片
+            SectionTitle("权限与准时保障")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column {
+                    PermissionCheckRow(
+                        icon = Icons.Default.Notifications,
+                        title = "通知权限",
+                        subtitle = if (notificationGranted) "已允许发送上课通知" else "未开启，点击去授权通知",
+                        granted = notificationGranted,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                openNotificationSettings(context)
+                            }
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    PermissionCheckRow(
+                        icon = Icons.Default.Alarm,
+                        title = "精确闹钟权限",
+                        subtitle = if (exactAlarmGranted) "已开启，提醒准时送达无延迟" else "未开启可能导致提醒延迟 5~15 分钟，点击去开启",
+                        granted = exactAlarmGranted,
+                        onClick = { openExactAlarmSettings(context) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    PermissionCheckRow(
+                        icon = Icons.Default.BatteryChargingFull,
+                        title = "后台电池策略",
+                        subtitle = if (batteryUnrestricted) "已设为无限制，息屏不易被系统拦截" else "建议设为「无限制」以防国产系统清理后台闹钟",
+                        granted = batteryUnrestricted,
+                        onClick = { openBatterySettings(context) }
+                    )
+                }
+            }
+
+            // 2. 单节课前提醒主开关
+            SectionTitle("课前单节提醒")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column {
+                    SwitchSettingRow(
+                        title = "开启课前提醒",
+                        subtitle = "纯本地离线调度，触发后自动滚动续排未来 7 天且重启自动恢复",
+                        checked = settings.enabled,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                ensureNotificationThen { onUpdateSettings(settings.copy(enabled = true)) }
+                            } else {
+                                onUpdateSettings(settings.copy(enabled = false))
+                            }
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SwitchSettingRow(
+                        title = "仅提醒本周课程",
+                        subtitle = "严格按单双周与起止周过滤，不误报非本周课程",
+                        checked = settings.onlyCurrentWeek,
+                        onCheckedChange = { onUpdateSettings(settings.copy(onlyCurrentWeek = it)) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SwitchSettingRow(
+                        title = "跳过周末提醒",
+                        subtitle = "周六、周日免打扰（不影响周一至周五课程提醒）",
+                        checked = settings.skipWeekend,
+                        onCheckedChange = { onUpdateSettings(settings.copy(skipWeekend = it)) }
+                    )
+                }
+            }
+
+            // 3. 提前提醒时间
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "提前提醒时间（当前：提前 ${settings.minutesBefore} 分钟）",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(5, 10, 15, 20, 30, 45).forEach { minutes ->
+                            FilterChip(
+                                selected = settings.minutesBefore == minutes,
+                                onClick = {
+                                    customMinutesText = minutes.toString()
+                                    onUpdateSettings(settings.copy(minutesBefore = minutes))
+                                },
+                                label = { Text("${minutes}分钟") }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = customMinutesText,
+                            onValueChange = { text ->
+                                if (text.all { it.isDigit() } && text.length <= 3) {
+                                    customMinutesText = text
+                                }
+                            },
+                            label = { Text("自定义提前分钟数 (1-120)") },
+                            suffix = { Text("分钟") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = {
+                                val parsed = customMinutesText.toIntOrNull()?.coerceIn(1, 120) ?: 15
+                                customMinutesText = parsed.toString()
+                                onUpdateSettings(settings.copy(minutesBefore = parsed))
+                            }
+                        ) {
+                            Text("应用")
+                        }
+                    }
+                }
+            }
+
+            // 4. 每日早晚课表汇总播报
+            SectionTitle("每日课表汇总")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column {
+                    SummaryScheduleRow(
+                        icon = Icons.Default.WbSunny,
+                        title = "今日课程早间播报",
+                        subtitle = "每天 ${settings.morningSummaryTime} 汇总当天全部课程与首节教室（无课不打扰）",
+                        timeText = settings.morningSummaryTime,
+                        checked = settings.morningSummaryEnabled,
+                        onToggle = { enable ->
+                            if (enable) {
+                                ensureNotificationThen { onUpdateSettings(settings.copy(morningSummaryEnabled = true)) }
+                            } else {
+                                onUpdateSettings(settings.copy(morningSummaryEnabled = false))
+                            }
+                        },
+                        onClickTime = { editingSummaryTimeTarget = "morning" }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SummaryScheduleRow(
+                        icon = Icons.Default.Bedtime,
+                        title = "明日课程晚间预告",
+                        subtitle = "每晚 ${settings.eveningPreviewTime} 预告次日课程与早八提醒（次日无课不打扰）",
+                        timeText = settings.eveningPreviewTime,
+                        checked = settings.eveningPreviewEnabled,
+                        onToggle = { enable ->
+                            if (enable) {
+                                ensureNotificationThen { onUpdateSettings(settings.copy(eveningPreviewEnabled = true)) }
+                            } else {
+                                onUpdateSettings(settings.copy(eveningPreviewEnabled = false))
+                            }
+                        },
+                        onClickTime = { editingSummaryTimeTarget = "evening" }
+                    )
+                }
+            }
+
+            // 5. 提醒样式选择
+            SectionTitle("提醒提示样式")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ReminderAlertStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = settings.alertStyle == style,
+                                onClick = { onUpdateSettings(settings.copy(alertStyle = style)) },
+                                label = { Text(style.label, fontSize = 12.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "每种提示样式使用独立通知渠道，切换后立即生效。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 6. 即将触发的提醒队列预览（未来 7 天）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionTitle("即将提醒预览（未来 7 天）")
+                TextButton(onClick = onRefreshReminders) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("校准排期")
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                if (upcomingReminders.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled) {
+                                "未来 7 天内暂无需要提醒的课程"
+                            } else {
+                                "尚未开启任何提醒，开启后将在此展示接下来的排期"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        upcomingReminders.forEachIndexed { idx, item ->
+                            UpcomingReminderItemRow(item)
+                            if (idx < upcomingReminders.lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7. 测试通知按钮
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onSendTestReminder
+            ) {
+                Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("发送一条测试提醒（按当前样式）")
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+
+    // 早晚汇总时间编辑弹窗
+    editingSummaryTimeTarget?.let { target ->
+        val isMorning = target == "morning"
+        val current = if (isMorning) settings.morningSummaryTime else settings.eveningPreviewTime
+        SummaryTimePickerDialog(
+            title = if (isMorning) "设置早间播报时间" else "设置晚间预告时间",
+            initialTime = current,
+            presets = if (isMorning) listOf("07:00", "07:20", "07:30", "08:00") else listOf("20:30", "21:00", "21:30", "22:00"),
+            onDismiss = { editingSummaryTimeTarget = null },
+            onConfirm = { picked ->
+                val updated = if (isMorning) {
+                    settings.copy(morningSummaryTime = picked)
+                } else {
+                    settings.copy(eveningPreviewTime = picked)
+                }
+                onUpdateSettings(updated)
+                editingSummaryTimeTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun PermissionCheckRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (granted) Color(0xFF15803D) else Color(0xFFD97706),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        if (granted) {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = "已开启",
+                tint = Color(0xFF15803D),
+                modifier = Modifier.size(20.dp)
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = "去开启",
+                    tint = Color(0xFFD97706),
+                    modifier = Modifier.size(18.dp)
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryScheduleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    timeText: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onClickTime: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(checked = checked, onCheckedChange = onToggle)
+        }
+
+        Surface(
+            onClick = onClickTime,
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "播报时间",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "修改时间",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpcomingReminderItemRow(item: PlannedReminderPreview) {
+    val (badgeBg, badgeFg) = when (item.kind) {
+        ReminderKind.CLASS_BEFORE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        ReminderKind.MORNING_SUMMARY -> Color(0xFFFEF3C7) to Color(0xFF92400E)
+        ReminderKind.EVENING_PREVIEW -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(badgeBg)
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = item.kind.badge,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = badgeFg
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.subtitle.isNotBlank()) {
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Text(
+            text = item.triggerTimeLabel,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SummaryTimePickerDialog(
+    title: String,
+    initialTime: String,
+    presets: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var timeText by remember(initialTime) { mutableStateOf(initialTime) }
+    val valid = Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(timeText.trim())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { preset ->
+                        FilterChip(
+                            selected = timeText.trim() == preset,
+                            onClick = { timeText = preset },
+                            label = { Text(preset) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = timeText,
+                    onValueChange = { if (it.length <= 5) timeText = it },
+                    label = { Text("自定义时间 (HH:mm)") },
+                    placeholder = { Text("例如：07:30") },
+                    isError = !valid,
+                    supportingText = if (!valid) {
+                        { Text("请按 24 小时制输入，如 07:30 或 21:30") }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                shape = RoundedCornerShape(10.dp),
+                onClick = { onConfirm(timeText.trim()) }
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+    } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openBatterySettings(context: Context) {
+    val primary = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+    runCatching { context.startActivity(primary) }.onFailure {
+        runCatching { context.startActivity(fallback) }
+    }
+}

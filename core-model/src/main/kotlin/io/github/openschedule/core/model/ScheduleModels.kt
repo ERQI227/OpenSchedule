@@ -118,17 +118,54 @@ object DefaultTimeSlots {
     )
 }
 
-/** 课程卡片调色板（高可读性低刺眼色值） */
+/** 柔和马卡龙课程调色板（浅底深字高可读性，支持一课一色不撞色分配） */
 object CoursePalette {
     val colors = listOf(
+        "#FFCC99", // 0 暖蜜桃橙
+        "#FFE899", // 1 奶油柠檬黄
+        "#E6FF99", // 2 嫩青草黄绿
+        "#C4FF99", // 3 清新牛油果绿
+        "#99FFB8", // 4 薄荷青绿
+        "#99FFE6", // 5 冰川薄荷蓝
+        "#99E6FF", // 6 天空蔚蓝
+        "#99C8FF", // 7 晴空浅蓝
+        "#C2C2FF", // 8 雾霾浅蓝紫
+        "#FF99E6", // 9 樱花粉紫
+        "#FFB3D9", // 10 草莓浅粉
+        "#FFB8B8", // 11 珊瑚蜜粉
+        "#DFC2FF", // 12 淡薰衣草紫
+        "#FFE0B8", // 13 杏仁奶黄
+        "#C8F5D4", // 14 浅青柠绿
+        "#B8E8FC"  // 15 柔雾天青
+    )
+
+    /** 兼容旧版 v0.1.x 饱和色，用于自动升级为柔和马卡龙色 */
+    val legacyColors = setOf(
         "#3B82F6", "#10B981", "#F59E0B", "#EF4444",
         "#8B5CF6", "#06B6D4", "#EC4899", "#6366F1",
         "#14B8A6", "#F97316", "#84CC16", "#0EA5E9"
     )
 
+    fun isLegacyColor(hex: String): Boolean = legacyColors.contains(hex.uppercase())
+
     fun pickForName(name: String): String {
         val index = (name.hashCode() and 0x7fffffff) % colors.size
         return colors[index]
+    }
+
+    /**
+     * 一课一色分配器：优先使用指定索引（若未被占用），否则顺序挑选第一个未使用的马卡龙色，
+     * 仅当课程数超过 16 门时才循环复用。
+     */
+    fun pickDistinct(usedColors: MutableSet<String>, preferredIndex: Int? = null): String {
+        if (preferredIndex != null && preferredIndex >= 0) {
+            val preferred = colors[preferredIndex % colors.size]
+            if (usedColors.add(preferred)) return preferred
+        }
+        val unused = colors.firstOrNull { it !in usedColors }
+        val chosen = unused ?: colors[usedColors.size % colors.size]
+        usedColors.add(chosen)
+        return chosen
     }
 
     fun isValidHexColor(value: String): Boolean {

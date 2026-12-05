@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.openschedule.BuildConfig
 import io.github.openschedule.core.database.ScheduleRepository
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.DefaultTimeSlots
@@ -15,20 +16,23 @@ import io.github.openschedule.core.model.WeekUtils
 import io.github.openschedule.data.AppPreferences
 import io.github.openschedule.data.DisplaySettings
 import io.github.openschedule.data.ReminderSettings
+import io.github.openschedule.data.StartPage
+import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.importexport.ImportPreviewResult
 import io.github.openschedule.importexport.NativeJsonCodec
 import io.github.openschedule.importexport.ScheduleImportService
 import io.github.openschedule.importexport.ShiGuangAdapter
 import io.github.openschedule.ocr.layout.ScheduleTableReconstructor
 import io.github.openschedule.ocr.provider.DraftStatus
-import io.github.openschedule.ocr.provider.OcrProviderMode
 import io.github.openschedule.ocr.provider.OcrRawOutput
 import io.github.openschedule.ocr.provider.OcrRuntimeConfig
 import io.github.openschedule.ocr.provider.ParsedSessionDraft
 import io.github.openschedule.ocr.provider.PreprocessedImageInput
-import io.github.openschedule.ocr.provider.RemoteApiConfig
 import io.github.openschedule.ocr.provider.ScheduleOcrProvider
+import io.github.openschedule.ocr.web.WebTimetableParser
 import io.github.openschedule.reminder.CourseReminderScheduler
+import io.github.openschedule.reminder.PlannedReminderPreview
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,22 +41,38 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 
 enum class OcrFilterMode { ALL, ERRORS, WARNINGS }
 
+data class UpdateDialogInfo(
+    val latestTag: String,
+    val hasUpdate: Boolean,
+    val notes: String,
+    val releaseUrl: String
+)
+
+data class UpdateCheckState(
+    val isChecking: Boolean = false,
+    val resultDialog: UpdateDialogInfo? = null
+)
+
 data class OcrUiState(
-    val selectedMode: OcrProviderMode = OcrProviderMode.LOCAL_OFFLINE,
-    val remoteApiConfig: RemoteApiConfig = RemoteApiConfig(),
     val previewBitmap: Bitmap? = null,
     val isRecognizing: Boolean = false,
     val drafts: List<ParsedSessionDraft> = emptyList(),
     val selectedDraftId: String? = null,
     val filterMode: OcrFilterMode = OcrFilterMode.ALL,
     val globalWarnings: List<String> = emptyList(),
+    val detectedStartDate: String? = null,
+    val detectedTotalWeeks: Int? = null,
     val errorMessage: String? = null
 ) {
     val hasBlockerError: Boolean get() = drafts.any { it.status == DraftStatus.ERROR }
@@ -68,7 +88,8 @@ class MainViewModel(
     private val repository: ScheduleRepository,
     private val appPreferences: AppPreferences,
     private val reminderScheduler: CourseReminderScheduler,
-    private val ocrProviders: List<ScheduleOcrProvider>
+    private val ocrProvider: ScheduleOcrProvider,
+    private val onRefreshWidgets: () -> Unit = {}
 ) : ViewModel() {
 
     val allSchedules: StateFlow<List<ScheduleConfig>> = repository.observeAllSchedules()
@@ -79,6 +100,11 @@ class MainViewModel(
 
     val displaySettings: StateFlow<DisplaySettings> = appPreferences.displaySettings
     val reminderSettings: StateFlow<ReminderSettings> = appPreferences.reminderSettings
+    val themeMode: StateFlow<ThemeMode> = appPreferences.themeMode
+    val startPage: StateFlow<StartPage> = appPreferences.startPage
+
+    private val _updateCheckState = MutableStateFlow(UpdateCheckState())
+    val updateCheckState: StateFlow<UpdateCheckState> = _updateCheckState.asStateFlow()
 
     private val _selectedWeek = MutableStateFlow(1)
     val selectedWeek: StateFlow<Int> = _selectedWeek.asStateFlow()
@@ -98,6 +124,9 @@ class MainViewModel(
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _upcomingReminders = MutableStateFlow<List<PlannedReminderPreview>>(emptyList())
+    val upcomingReminders: StateFlow<List<PlannedReminderPreview>> = _upcomingReminders.asStateFlow()
+
     init {
         viewModelScope.launch {
             repository.ensureDefaultSchedule()
@@ -108,11 +137,13 @@ class MainViewModel(
                 )
             }
         }
-        // 当课表或提醒配置变化时，自动同步本地提醒调度
+        // 当课表或提醒配置变化时，自动同步本地提醒调度、刷新未来 7 天预览并同步刷新桌面小组件
         viewModelScope.launch {
             combine(currentBundle, reminderSettings) { bundle, settings -> bundle to settings }
                 .collect { (bundle, settings) ->
                     reminderScheduler.reschedule(bundle, settings)
+                    _upcomingReminders.value = reminderScheduler.previewUpcoming(bundle, settings, limit = 10)
+                    onRefreshWidgets()
                 }
         }
     }
@@ -123,6 +154,75 @@ class MainViewModel(
 
     fun showToast(message: String) {
         _toastMessage.value = message
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        appPreferences.setThemeMode(mode)
+        _toastMessage.value = "主题已切换为「${mode.label}」"
+    }
+
+    fun setStartPage(page: StartPage) {
+        appPreferences.setStartPage(page)
+        _toastMessage.value = "下次启动将默认打开「${page.label}」"
+    }
+
+    fun dismissUpdateDialog() {
+        _updateCheckState.update { it.copy(resultDialog = null) }
+    }
+
+    /** 检查 GitHub Releases 最新版本 */
+    fun checkForUpdate() {
+        if (_updateCheckState.value.isChecking) return
+        viewModelScope.launch {
+            _updateCheckState.update { it.copy(isChecking = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = (URI("https://api.github.com/repos/ERQI227/OpenSchedule/releases/latest").toURL()
+                        .openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 8_000
+                        readTimeout = 8_000
+                        setRequestProperty("Accept", "application/vnd.github+json")
+                    }
+                    val code = conn.responseCode
+                    val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    conn.disconnect()
+                    require(code in 200..299) { "HTTP $code" }
+                    val obj = JSONObject(body)
+                    val tag = obj.optString("tag_name", "")
+                    val notes = obj.optString("body", "")
+                    val htmlUrl = obj.optString("html_url", "https://github.com/ERQI227/OpenSchedule/releases")
+                    UpdateDialogInfo(
+                        latestTag = tag.ifBlank { "v${BuildConfig.VERSION_NAME}" },
+                        hasUpdate = isNewerVersion(tag, BuildConfig.VERSION_NAME),
+                        notes = notes,
+                        releaseUrl = htmlUrl
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = { info ->
+                    _updateCheckState.value = UpdateCheckState(isChecking = false, resultDialog = info)
+                },
+                onFailure = { err ->
+                    _updateCheckState.value = UpdateCheckState(isChecking = false)
+                    _toastMessage.value = "检查更新失败，请检查网络连接（${err.message.orEmpty()}）"
+                }
+            )
+        }
+    }
+
+    private fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
+        val remoteParts = remoteTag.trimStart('v', 'V').substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+        val localParts = currentVersion.trimStart('v', 'V').substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+        val maxLen = maxOf(remoteParts.size, localParts.size)
+        for (i in 0 until maxLen) {
+            val r = remoteParts.getOrElse(i) { 0 }
+            val l = localParts.getOrElse(i) { 0 }
+            if (r != l) return r > l
+        }
+        return false
     }
 
     fun selectWeek(week: Int) {
@@ -229,21 +329,31 @@ class MainViewModel(
 
     fun updateReminderSettings(settings: ReminderSettings) {
         appPreferences.updateReminderSettings(settings)
-        val scheduledCount = reminderScheduler.reschedule(currentBundle.value, settings)
-        _toastMessage.value = if (settings.enabled) {
-            "课程提醒已开启（未来7天已安排 $scheduledCount 节提醒）"
+        val bundle = currentBundle.value
+        val scheduledCount = reminderScheduler.reschedule(bundle, settings)
+        _upcomingReminders.value = reminderScheduler.previewUpcoming(bundle, settings, limit = 10)
+        val anyOn = settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled
+        _toastMessage.value = if (anyOn) {
+            "提醒设置已更新（未来 7 天已排期 $scheduledCount 条）"
         } else {
-            "已关闭课程提醒"
+            "已关闭全部课程提醒"
         }
     }
 
+    fun refreshReminders() {
+        val bundle = currentBundle.value
+        val settings = reminderSettings.value
+        val count = reminderScheduler.reschedule(bundle, settings)
+        _upcomingReminders.value = reminderScheduler.previewUpcoming(bundle, settings, limit = 10)
+        _toastMessage.value = "已重新校准提醒排期（未来 7 天共 $count 条）"
+    }
+
     fun sendTestReminder() {
-        val minutes = reminderSettings.value.minutesBefore
-        val sent = reminderScheduler.sendTestNotification(minutes)
+        val sent = reminderScheduler.sendTestNotification(reminderSettings.value)
         _toastMessage.value = if (sent) {
             "已发送测试提醒通知"
         } else {
-            "缺少通知权限，请在系统设置中允许通知"
+            "缺少通知权限，请在上方点击「通知权限」前往开启"
         }
     }
 
@@ -360,6 +470,13 @@ class MainViewModel(
                         preview.report.normalizedBundle,
                         _selectedImportStrategy.value
                     )
+                    repository.getCurrentScheduleBundleOnce()?.let { updated ->
+                        _selectedWeek.value = WeekUtils.currentWeekIndex(
+                            updated.schedule.startDate,
+                            totalWeeks = updated.schedule.totalWeeks
+                        )
+                        reminderScheduler.reschedule(updated, reminderSettings.value)
+                    }
                     _importPreview.value = null
                     _jsonInputText.value = ""
                     val extra = if (skipped > 0) "（已自动跳过 $skipped 条重复排课）" else ""
@@ -384,71 +501,79 @@ class MainViewModel(
         currentBundle.value?.let { NativeJsonCodec.encode(it) }
 
     fun buildShiGuangExportJson(): String? =
-        currentBundle.value?.let { ShiGuangAdapter.encodeCourses(it) }
+        currentBundle.value?.let { ShiGuangAdapter.encodeBackupDocument(it) }
 
-    // ---------- OCR 识别与可视化校对 ----------
+    // ---------- 纯本地离线 OCR 识别与可视化校对 ----------
 
-    fun selectOcrMode(mode: OcrProviderMode) {
-        _ocrState.update { it.copy(selectedMode = mode, errorMessage = null) }
-    }
-
-    fun updateRemoteApiConfig(config: RemoteApiConfig) {
-        _ocrState.update { it.copy(remoteApiConfig = config, errorMessage = null) }
-    }
-
-    fun runOcrOnBitmap(bitmap: Bitmap?) {
+    fun runOcrOnBitmap(bitmap: Bitmap) {
         viewModelScope.launch {
             _ocrState.update {
                 it.copy(
                     previewBitmap = bitmap,
                     isRecognizing = true,
                     errorMessage = null,
-                    globalWarnings = emptyList()
+                    globalWarnings = emptyList(),
+                    detectedStartDate = null,
+                    detectedTotalWeeks = null
                 )
             }
             val currentCfg = currentBundle.value?.schedule
             val runtimeConfig = OcrRuntimeConfig(
-                defaultTotalWeeks = currentCfg?.totalWeeks ?: 16,
-                maxNodesPerDay = currentCfg?.maxNodesPerDay ?: 12,
-                remoteApiConfig = _ocrState.value.remoteApiConfig
+                defaultTotalWeeks = currentCfg?.totalWeeks ?: 20,
+                maxNodesPerDay = currentCfg?.maxNodesPerDay ?: 12
             )
-            val provider = ocrProviders.firstOrNull { it.mode == _ocrState.value.selectedMode }
-                ?: ocrProviders.first()
 
-            val bytes = bitmap?.let { bmp ->
-                ByteArrayOutputStream().use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                    out.toByteArray()
-                }
-            } ?: ByteArray(0)
+            val bytes = ByteArrayOutputStream().use { out ->
+                // 纯端侧离线识别使用 PNG 无损压缩，避免 8px 小字和短横线产生 JPEG 振铃噪点
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
 
             val input = PreprocessedImageInput(
-                width = bitmap?.width ?: 1080,
-                height = bitmap?.height ?: 1920,
+                width = bitmap.width,
+                height = bitmap.height,
                 jpegBytes = bytes
             )
 
-            provider.recognize(input, runtimeConfig).fold(
+            ocrProvider.recognize(input, runtimeConfig).fold(
                 onSuccess = { output ->
                     when (output) {
-                        is OcrRawOutput.TextBlocks -> {
-                            val reconstructed = ScheduleTableReconstructor.reconstruct(output.blocks, runtimeConfig)
+                        is OcrRawOutput.GridCells -> {
+                            val reconstructed = ScheduleTableReconstructor.reconstructFromGridCells(
+                                cells = output.cells,
+                                footerText = output.footerText,
+                                config = runtimeConfig
+                            )
+                            val noDraftError = if (reconstructed.drafts.isEmpty()) {
+                                "已切分 ${output.cells.size} 个课程格，但未能解析出有效课程，请上传更清晰的课表截图"
+                            } else null
                             _ocrState.update {
                                 it.copy(
                                     isRecognizing = false,
                                     drafts = reconstructed.drafts,
                                     selectedDraftId = reconstructed.drafts.firstOrNull()?.draftId,
-                                    globalWarnings = reconstructed.globalWarnings
+                                    globalWarnings = reconstructed.globalWarnings,
+                                    detectedStartDate = reconstructed.detectedStartDate,
+                                    detectedTotalWeeks = reconstructed.detectedTotalWeeks,
+                                    errorMessage = noDraftError
                                 )
                             }
                         }
 
-                        is OcrRawOutput.StructuredDrafts -> {
+                        is OcrRawOutput.TextBlocks -> {
+                            val reconstructed = ScheduleTableReconstructor.reconstruct(output.blocks, runtimeConfig)
+                            val noDraftError = if (reconstructed.drafts.isEmpty()) {
+                                "识别到 ${output.blocks.size} 段文字，但未能还原出课表网格，请裁剪掉多余边框后重试"
+                            } else null
                             _ocrState.update {
                                 it.copy(
                                     isRecognizing = false,
-                                    drafts = output.drafts,
-                                    selectedDraftId = output.drafts.firstOrNull()?.draftId
+                                    drafts = reconstructed.drafts,
+                                    selectedDraftId = reconstructed.drafts.firstOrNull()?.draftId,
+                                    globalWarnings = reconstructed.globalWarnings,
+                                    detectedStartDate = reconstructed.detectedStartDate,
+                                    detectedTotalWeeks = reconstructed.detectedTotalWeeks,
+                                    errorMessage = noDraftError
                                 )
                             }
                         }
@@ -480,11 +605,58 @@ class MainViewModel(
         }
     }
 
-    fun updateOcrDraft(updated: ParsedSessionDraft) {
+    fun updateOcrDraft(updated: ParsedSessionDraft, syncSameCourseTeacher: Boolean = false) {
         val evaluated = ScheduleTableReconstructor.reEvaluateStatus(updated)
+        val targetCourseName = evaluated.courseName.trim()
+        val newTeacher = evaluated.teacher.trim()
         _ocrState.update { state ->
-            state.copy(drafts = state.drafts.map { if (it.draftId == evaluated.draftId) evaluated else it })
+            state.copy(
+                drafts = state.drafts.map { item ->
+                    when {
+                        item.draftId == evaluated.draftId -> evaluated
+                        syncSameCourseTeacher &&
+                            targetCourseName.isNotEmpty() &&
+                            newTeacher.isNotEmpty() &&
+                            item.courseName.trim() == targetCourseName -> {
+                            ScheduleTableReconstructor.reEvaluateStatus(item.copy(teacher = newTeacher))
+                        }
+                        else -> item
+                    }
+                }
+            )
         }
+    }
+
+    /** 解析教务网页 DOM 抓取结果，零错字直入统一校对与新建课表流程 */
+    fun importFromWebDomJson(rawJsResult: String): Boolean {
+        val currentCfg = currentBundle.value?.schedule
+        val runtimeConfig = OcrRuntimeConfig(
+            defaultTotalWeeks = currentCfg?.totalWeeks ?: 20,
+            maxNodesPerDay = currentCfg?.maxNodesPerDay ?: 12
+        )
+        return WebTimetableParser.parseFromDomJson(rawJsResult, runtimeConfig).fold(
+            onSuccess = { reconstructed ->
+                _ocrState.update {
+                    it.copy(
+                        previewBitmap = null,
+                        isRecognizing = false,
+                        drafts = reconstructed.drafts,
+                        selectedDraftId = reconstructed.drafts.firstOrNull()?.draftId,
+                        filterMode = OcrFilterMode.ALL,
+                        globalWarnings = reconstructed.globalWarnings,
+                        detectedStartDate = reconstructed.detectedStartDate,
+                        detectedTotalWeeks = reconstructed.detectedTotalWeeks,
+                        errorMessage = null
+                    )
+                }
+                _toastMessage.value = "已从教务网页提取 ${reconstructed.drafts.size} 条课程，请确认后建表入库"
+                true
+            },
+            onFailure = { err ->
+                _toastMessage.value = err.message ?: "未能从当前网页提取课表"
+                false
+            }
+        )
     }
 
     fun splitOcrDraft(draftId: String) {
@@ -503,20 +675,59 @@ class MainViewModel(
         }
     }
 
-    fun commitOcrDraftsToSchedule(strategy: ImportStrategy) {
+    fun clearOcrResults() {
+        _ocrState.update {
+            it.copy(
+                previewBitmap = null,
+                drafts = emptyList(),
+                selectedDraftId = null,
+                filterMode = OcrFilterMode.ALL,
+                globalWarnings = emptyList(),
+                detectedStartDate = null,
+                detectedTotalWeeks = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun commitOcrDraftsToSchedule(
+        strategy: ImportStrategy,
+        customName: String? = null,
+        customStartDate: String? = null,
+        customTotalWeeks: Int? = null
+    ) {
         val state = _ocrState.value
         if (state.drafts.isEmpty() || state.hasBlockerError) {
             _toastMessage.value = "请先修正所有红色错误项再导入"
             return
         }
-        val base = currentBundle.value?.schedule?.copy(id = 0L, name = "OCR识别课表")
+        val fallbackBase = currentBundle.value?.schedule?.copy(id = 0L, name = "OCR识别课表")
             ?: ScheduleConfig(name = "OCR识别课表", startDate = LocalDate.now().toString())
+        val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackBase.name
+        val resolvedStartDate = customStartDate?.trim()?.takeIf { it.isNotEmpty() }
+            ?: state.detectedStartDate
+            ?: fallbackBase.startDate
+        val resolvedTotalWeeks = (customTotalWeeks ?: state.detectedTotalWeeks ?: fallbackBase.totalWeeks).coerceIn(1, 30)
+
+        val base = fallbackBase.copy(
+            name = resolvedName,
+            startDate = resolvedStartDate,
+            totalWeeks = resolvedTotalWeeks
+        )
         val bundle = ScheduleTableReconstructor.toScheduleBundle(state.drafts, base)
         viewModelScope.launch {
             val (_, skipped) = repository.importBundle(bundle, strategy)
-            _ocrState.update { it.copy(drafts = emptyList(), previewBitmap = null, selectedDraftId = null) }
+            repository.getCurrentScheduleBundleOnce()?.let { updated ->
+                _selectedWeek.value = WeekUtils.currentWeekIndex(
+                    updated.schedule.startDate,
+                    totalWeeks = updated.schedule.totalWeeks
+                )
+                reminderScheduler.reschedule(updated, reminderSettings.value)
+            }
+            // 入库完成后彻底清空待确认列表、筛选状态与原图缓存
+            clearOcrResults()
             val extra = if (skipped > 0) "（去重跳过 $skipped 条）" else ""
-            _toastMessage.value = "OCR 课表已入库$extra"
+            _toastMessage.value = "课表「$resolvedName」已入库$extra"
         }
     }
 
@@ -524,11 +735,12 @@ class MainViewModel(
         private val repository: ScheduleRepository,
         private val appPreferences: AppPreferences,
         private val reminderScheduler: CourseReminderScheduler,
-        private val ocrProviders: List<ScheduleOcrProvider>
+        private val ocrProvider: ScheduleOcrProvider,
+        private val onRefreshWidgets: () -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(repository, appPreferences, reminderScheduler, ocrProviders) as T
+            return MainViewModel(repository, appPreferences, reminderScheduler, ocrProvider, onRefreshWidgets) as T
         }
     }
 }

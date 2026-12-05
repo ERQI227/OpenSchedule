@@ -1,7 +1,6 @@
 package io.github.openschedule.importexport
 
 import io.github.openschedule.core.model.IssueSeverity
-import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
 import io.github.openschedule.core.model.ScheduleValidator
 import io.github.openschedule.core.model.TimeSlot
@@ -15,6 +14,7 @@ import kotlinx.serialization.json.JsonObject
 /** 自动识别的 JSON 文件格式 */
 enum class DetectedJsonFormat(val displayName: String) {
     NATIVE_V1("简时课表标准格式 (v1.0)"),
+    SHIGUANG_BACKUP("拾光课程表完整备份格式"),
     SHIGUANG_COURSES("拾光课程表兼容格式 (课程列表)"),
     SHIGUANG_TIME_SLOTS("拾光课程表兼容格式 (作息时间表)"),
     UNKNOWN("未识别格式")
@@ -90,6 +90,20 @@ object ScheduleImportService {
                 )
             }
 
+            DetectedJsonFormat.SHIGUANG_BACKUP -> {
+                ShiGuangAdapter.decodeBackupDocument(trimmed, fallbackSchedule).fold(
+                    onSuccess = { bundle ->
+                        ImportPreviewResult.ScheduleReady(format, ScheduleValidator.validate(bundle))
+                    },
+                    onFailure = { err ->
+                        ImportPreviewResult.Failed(
+                            format,
+                            listOf(ValidationIssue(IssueSeverity.BLOCKER, "$", "拾光完整备份解析失败：${err.message.orEmpty()}"))
+                        )
+                    }
+                )
+            }
+
             DetectedJsonFormat.SHIGUANG_COURSES -> {
                 ShiGuangAdapter.decodeCourses(trimmed, fallbackSchedule).fold(
                     onSuccess = { bundle ->
@@ -131,7 +145,7 @@ object ScheduleImportService {
                     ValidationIssue(
                         IssueSeverity.BLOCKER,
                         "$",
-                        "无法识别该 JSON 结构：支持「简时课表标准格式 v1.0」及「拾光课程表 CourseJsonModel[] / TimeSlotJsonModel[]」"
+                        "无法识别该 JSON 结构：支持「简时课表标准格式 v1.0」及「拾光课程表完整备份 / 课程数组 / 作息时间表」"
                     )
                 )
             )
@@ -141,10 +155,18 @@ object ScheduleImportService {
     fun detectFormat(root: JsonElement): DetectedJsonFormat {
         return when (root) {
             is JsonObject -> {
-                if ("schemaVersion" in root && "schedule" in root && "courses" in root) {
-                    DetectedJsonFormat.NATIVE_V1
-                } else {
-                    DetectedJsonFormat.UNKNOWN
+                when {
+                    "schemaVersion" in root && "schedule" in root && "courses" in root ->
+                        DetectedJsonFormat.NATIVE_V1
+
+                    "courses" in root && (
+                        "config" in root ||
+                            "timeSlots" in root ||
+                            isShiGuangCourseArray(root["courses"])
+                        ) ->
+                        DetectedJsonFormat.SHIGUANG_BACKUP
+
+                    else -> DetectedJsonFormat.UNKNOWN
                 }
             }
 
@@ -159,5 +181,11 @@ object ScheduleImportService {
 
             else -> DetectedJsonFormat.UNKNOWN
         }
+    }
+
+    private fun isShiGuangCourseArray(element: JsonElement?): Boolean {
+        val arr = element as? JsonArray ?: return false
+        val first = arr.firstOrNull() as? JsonObject ?: return false
+        return "name" in first && "day" in first
     }
 }

@@ -7,9 +7,11 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,11 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,6 +39,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -41,6 +48,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
@@ -48,6 +56,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +67,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -65,20 +75,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.DefaultTimeSlots
@@ -89,15 +106,18 @@ import io.github.openschedule.core.model.TimeSlot
 import io.github.openschedule.core.model.WeekUtils
 import io.github.openschedule.data.DisplaySettings
 import io.github.openschedule.data.ReminderSettings
+import io.github.openschedule.data.StartPage
+import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.importexport.ImportPreviewResult
-import io.github.openschedule.ocr.provider.OcrProviderMode
 import io.github.openschedule.ocr.provider.ParsedSessionDraft
-import io.github.openschedule.ocr.provider.RemoteApiConfig
+import io.github.openschedule.reminder.PlannedReminderPreview
 import io.github.openschedule.ui.OcrFilterMode
 import io.github.openschedule.ui.OcrUiState
+import io.github.openschedule.ui.UpdateCheckState
 import io.github.openschedule.ui.importexport.JsonImportExportScreen
 import io.github.openschedule.ui.ocr.OcrProofreadScreen
 import io.github.openschedule.ui.schedule.CourseListScreen
+import io.github.openschedule.ui.web.WebScheduleImportScreen
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -111,12 +131,14 @@ enum class MineSubPage {
     IMPORT_EXPORT,
     REMINDER,
     MANAGE_SCHEDULES,
-    ALL_COURSES
+    ALL_COURSES,
+    MORE
 }
 
 /** 课程导入导出聚合页内部标签 */
 enum class ImportExportTab {
     OCR,
+    WEB,
     JSON
 }
 
@@ -146,12 +168,20 @@ fun MineTabRoot(
     selectedWeek: Int,
     displaySettings: DisplaySettings,
     reminderSettings: ReminderSettings,
+    upcomingReminders: List<PlannedReminderPreview>,
+    themeMode: ThemeMode,
+    startPage: StartPage,
+    updateCheckState: UpdateCheckState,
     jsonInput: String,
     importPreview: ImportPreviewResult?,
     importStrategy: ImportStrategy,
     ocrState: OcrUiState,
     onSetShowNonCurrentWeek: (Boolean) -> Unit,
     onSetShowWeekend: (Boolean) -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectStartPage: (StartPage) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
     onUpdateStartDate: (String) -> Unit,
     onUpdateTotalWeeks: (Int) -> Unit,
     onSetCurrentWeek: (Int) -> Unit,
@@ -159,6 +189,7 @@ fun MineTabRoot(
     onUpdateTimeSlots: (List<TimeSlot>) -> Unit,
     onResetDefaultTimeSlots: () -> Unit,
     onUpdateReminderSettings: (ReminderSettings) -> Unit,
+    onRefreshReminders: () -> Unit,
     onSendTestReminder: () -> Unit,
     onSwitchSchedule: (Long) -> Unit,
     onCreateSchedule: (String, String, Int, Int) -> Unit,
@@ -173,16 +204,16 @@ fun MineTabRoot(
     onBuildNativeExport: () -> String?,
     onBuildShiGuangExport: () -> String?,
     onShowMessage: (String) -> Unit,
-    onSelectOcrMode: (OcrProviderMode) -> Unit,
-    onUpdateRemoteConfig: (RemoteApiConfig) -> Unit,
-    onRunOcr: (Bitmap?) -> Unit,
+    onRunOcr: (Bitmap) -> Unit,
+    onImportFromWebDom: (String) -> Boolean,
+    onClearOcrResults: () -> Unit,
     onSelectOcrDraft: (String) -> Unit,
     onSetOcrFilter: (OcrFilterMode) -> Unit,
     onShiftOcrDays: (Int) -> Unit,
-    onUpdateOcrDraft: (ParsedSessionDraft) -> Unit,
+    onUpdateOcrDraft: (ParsedSessionDraft, Boolean) -> Unit,
     onSplitOcrDraft: (String) -> Unit,
     onDeleteOcrDraft: (String) -> Unit,
-    onCommitOcrDrafts: (ImportStrategy) -> Unit
+    onCommitOcrDrafts: (ImportStrategy, String?, String?, Int?) -> Unit
 ) {
     BackHandler(enabled = subPage != MineSubPage.HOME) {
         onNavigateSubPage(MineSubPage.HOME)
@@ -205,7 +236,8 @@ fun MineTabRoot(
             onOpenImportExport = { onNavigateSubPage(MineSubPage.IMPORT_EXPORT) },
             onOpenReminder = { onNavigateSubPage(MineSubPage.REMINDER) },
             onOpenManageSchedules = { onNavigateSubPage(MineSubPage.MANAGE_SCHEDULES) },
-            onOpenAllCourses = { onNavigateSubPage(MineSubPage.ALL_COURSES) }
+            onOpenAllCourses = { onNavigateSubPage(MineSubPage.ALL_COURSES) },
+            onOpenMore = { onNavigateSubPage(MineSubPage.MORE) }
         )
 
         MineSubPage.TIME_SLOTS -> TimeSlotsSettingsScreen(
@@ -219,6 +251,8 @@ fun MineTabRoot(
             selectedTab = importExportTab,
             onSelectTab = onSelectImportExportTab,
             onBack = { onNavigateSubPage(MineSubPage.HOME) },
+            defaultStartDate = bundle?.schedule?.startDate ?: LocalDate.now().toString(),
+            defaultTotalWeeks = bundle?.schedule?.totalWeeks ?: 20,
             jsonInput = jsonInput,
             importPreview = importPreview,
             importStrategy = importStrategy,
@@ -230,9 +264,9 @@ fun MineTabRoot(
             onBuildNativeExport = onBuildNativeExport,
             onBuildShiGuangExport = onBuildShiGuangExport,
             onShowMessage = onShowMessage,
-            onSelectOcrMode = onSelectOcrMode,
-            onUpdateRemoteConfig = onUpdateRemoteConfig,
             onRunOcr = onRunOcr,
+            onImportFromWebDom = onImportFromWebDom,
+            onClearOcrResults = onClearOcrResults,
             onSelectOcrDraft = onSelectOcrDraft,
             onSetOcrFilter = onSetOcrFilter,
             onShiftOcrDays = onShiftOcrDays,
@@ -244,8 +278,10 @@ fun MineTabRoot(
 
         MineSubPage.REMINDER -> ReminderSettingsScreen(
             settings = reminderSettings,
+            upcomingReminders = upcomingReminders,
             onBack = { onNavigateSubPage(MineSubPage.HOME) },
             onUpdateSettings = onUpdateReminderSettings,
+            onRefreshReminders = onRefreshReminders,
             onSendTestReminder = onSendTestReminder,
             onShowMessage = onShowMessage
         )
@@ -264,6 +300,17 @@ fun MineTabRoot(
             onBack = { onNavigateSubPage(MineSubPage.HOME) },
             onSaveCourse = onSaveCourse,
             onDeleteCourse = onDeleteCourse
+        )
+
+        MineSubPage.MORE -> MoreScreen(
+            themeMode = themeMode,
+            startPage = startPage,
+            updateState = updateCheckState,
+            onBack = { onNavigateSubPage(MineSubPage.HOME) },
+            onCheckUpdate = onCheckUpdate,
+            onDismissUpdateDialog = onDismissUpdateDialog,
+            onSelectThemeMode = onSelectThemeMode,
+            onSelectStartPage = onSelectStartPage
         )
     }
 }
@@ -285,7 +332,8 @@ private fun MineHomeScreen(
     onOpenImportExport: () -> Unit,
     onOpenReminder: () -> Unit,
     onOpenManageSchedules: () -> Unit,
-    onOpenAllCourses: () -> Unit
+    onOpenAllCourses: () -> Unit,
+    onOpenMore: () -> Unit
 ) {
     val schedule = bundle?.schedule
     val currentCalculatedWeek = remember(schedule) {
@@ -361,7 +409,7 @@ private fun MineHomeScreen(
             Column {
                 SwitchSettingRow(
                     title = "显示非本周课表",
-                    subtitle = "在课表网格中以浅灰色显示非本周课程",
+                    subtitle = "以同色半透明展示以后还要上的非本周课（已上完的自动隐藏）",
                     checked = displaySettings.showNonCurrentWeekCourses,
                     onCheckedChange = onSetShowNonCurrentWeek
                 )
@@ -418,18 +466,19 @@ private fun MineHomeScreen(
                 NavigationEntryRow(
                     icon = Icons.Default.FileUpload,
                     title = "课程导入导出",
-                    subtitle = "OCR 图片识别 · JSON 格式导入导出（兼容拾光）",
+                    subtitle = "PP-OCRv4 识图 · 教务网页直导 · JSON 备份",
                     onClick = onOpenImportExport
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                val reminderSummary = buildList {
+                    if (reminderSettings.enabled) add("课前 ${reminderSettings.minutesBefore} 分钟")
+                    if (reminderSettings.morningSummaryEnabled) add("早报 ${reminderSettings.morningSummaryTime}")
+                    if (reminderSettings.eveningPreviewEnabled) add("预告 ${reminderSettings.eveningPreviewTime}")
+                }.joinToString(" · ")
                 NavigationEntryRow(
                     icon = Icons.Default.Notifications,
                     title = "课程提醒设置",
-                    subtitle = if (reminderSettings.enabled) {
-                        "已开启 · 课前 ${reminderSettings.minutesBefore} 分钟提醒"
-                    } else {
-                        "未开启"
-                    },
+                    subtitle = if (reminderSummary.isNotEmpty()) "已开启 · $reminderSummary" else "未开启",
                     onClick = onOpenReminder
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -445,6 +494,13 @@ private fun MineHomeScreen(
                     title = "全部课程管理",
                     subtitle = "当前课表共 ${bundle?.courses?.size ?: 0} 门课程 · 搜索与编辑",
                     onClick = onOpenAllCourses
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                NavigationEntryRow(
+                    icon = Icons.Default.MoreHoriz,
+                    title = "更多",
+                    subtitle = "检查更新 · 主题与启动页 · 开源信息",
+                    onClick = onOpenMore
                 )
             }
         }
@@ -870,136 +926,206 @@ private fun EditTimeSlotDialog(
     )
 }
 
-/** 100% 纯中文月历选择弹窗（不依赖系统语言，彻底避免英文月份与星期） */
+/**
+ * 100% 纯中文 Material 3 风格年月历选择弹窗：
+ * - 顶部显示「选择日期」与大号当前选定中文日期
+ * - 点击「YYYY年M月 ▼」可切换 3 列年份网格快速选年，右侧 < / > 切换月份
+ * - 支持全 App（设置开学日期、新建课表、OCR 新建课表入库）统一复用
+ */
 @Composable
-private fun ChineseDatePickerDialog(
-    title: String,
+internal fun ChineseDatePickerDialog(
+    title: String = "选择日期",
     initialDate: LocalDate,
     onDismiss: () -> Unit,
     onConfirm: (LocalDate) -> Unit
 ) {
     var selectedDate by remember(initialDate) { mutableStateOf(initialDate) }
     var displayedMonth by remember(initialDate) { mutableStateOf(YearMonth.from(initialDate)) }
+    var showYearPicker by remember { mutableStateOf(false) }
     val today = remember { LocalDate.now() }
 
     val firstDayOfMonth = displayedMonth.atDay(1)
-    val leadingEmptyCount = firstDayOfMonth.dayOfWeek.value - 1 // 周一=0 .. 周日=6
+    val leadingEmptyCount = firstDayOfMonth.dayOfWeek.value - 1
     val daysInMonth = displayedMonth.lengthOfMonth()
     val totalCells = ((leadingEmptyCount + daysInMonth + 6) / 7) * 7
     val weekdayLabels = listOf("一", "二", "三", "四", "五", "六", "日")
+    val years = remember { (2020..2045).toList() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text(text = title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(4.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "${selectedDate.year}年${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 ${WeekUtils.dayOfWeekName(selectedDate.dayOfWeek.value)}",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "${selectedDate.year}年${selectedDate.monthValue}月${selectedDate.dayOfMonth}日",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Normal
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider()
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 年月切换栏
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 左侧「2026年12月 ▼」年份切换按钮 + 右侧 < / > 切月按钮
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { displayedMonth = displayedMonth.minusYears(1) }) {
-                            Text("上年")
-                        }
-                        IconButton(onClick = { displayedMonth = displayedMonth.minusMonths(1) }) {
-                            Icon(Icons.Default.ChevronLeft, contentDescription = "上一月")
-                        }
-                    }
-
-                    Text(
-                        text = "${displayedMonth.year}年${displayedMonth.monthValue}月",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { displayedMonth = displayedMonth.plusMonths(1) }) {
-                            Icon(Icons.Default.ChevronRight, contentDescription = "下一月")
-                        }
-                        TextButton(onClick = { displayedMonth = displayedMonth.plusYears(1) }) {
-                            Text("下年")
-                        }
-                    }
-                }
-
-                // 中文星期表头
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    weekdayLabels.forEach { label ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showYearPicker = !showYearPicker }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = label,
-                            modifier = Modifier.weight(1f),
-                            textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "${displayedMonth.year}年${displayedMonth.monthValue}月",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (showYearPicker) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                            contentDescription = "切换年份"
                         )
                     }
+
+                    if (!showYearPicker) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { displayedMonth = displayedMonth.minusMonths(1) }) {
+                                Icon(Icons.Default.ChevronLeft, contentDescription = "上一月")
+                            }
+                            IconButton(onClick = { displayedMonth = displayedMonth.plusMonths(1) }) {
+                                Icon(Icons.Default.ChevronRight, contentDescription = "下一月")
+                            }
+                        }
+                    }
                 }
 
-                // 日期网格
-                val rows = totalCells / 7
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (row in 0 until rows) {
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            for (col in 0 until 7) {
-                                val cellIndex = row * 7 + col
-                                val dayNum = cellIndex - leadingEmptyCount + 1
-                                if (dayNum in 1..daysInMonth) {
-                                    val cellDate = displayedMonth.atDay(dayNum)
-                                    val isSelected = cellDate == selectedDate
-                                    val isToday = cellDate == today
+                if (showYearPicker) {
+                    // 3 列年份网格（对齐参考图2样式）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(252.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        years.chunked(3).forEach { rowYears ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowYears.forEach { year ->
+                                    val isSelectedYear = year == displayedMonth.year
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .aspectRatio(1f)
-                                            .padding(2.dp)
-                                            .clip(CircleShape)
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(19.dp))
                                             .background(
-                                                if (isSelected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.surface
+                                                if (isSelectedYear) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                                else Color.Transparent
                                             )
-                                            .then(
-                                                if (isToday && !isSelected) {
-                                                    Modifier.border(
-                                                        1.dp,
-                                                        MaterialTheme.colorScheme.onSurface,
-                                                        CircleShape
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .clickable { selectedDate = cellDate },
+                                            .clickable {
+                                                displayedMonth = YearMonth.of(year, displayedMonth.monthValue)
+                                                val safeDay = selectedDate.dayOfMonth.coerceAtMost(displayedMonth.lengthOfMonth())
+                                                selectedDate = displayedMonth.atDay(safeDay)
+                                                showYearPicker = false
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = dayNum.toString(),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            }
+                                            text = year.toString(),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelectedYear) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isSelectedYear) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                } else {
-                                    Spacer(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .aspectRatio(1f)
-                                    )
+                                }
+                                repeat(3 - rowYears.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // 中文星期表头（一 ~ 日）
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        weekdayLabels.forEach { label ->
+                            Text(
+                                text = label,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // 日期网格
+                    val rows = totalCells / 7
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (row in 0 until rows) {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                for (col in 0 until 7) {
+                                    val cellIndex = row * 7 + col
+                                    val dayNum = cellIndex - leadingEmptyCount + 1
+                                    if (dayNum in 1..daysInMonth) {
+                                        val cellDate = displayedMonth.atDay(dayNum)
+                                        val isSelected = cellDate == selectedDate
+                                        val isToday = cellDate == today
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                                .padding(2.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                                    else Color.Transparent
+                                                )
+                                                .then(
+                                                    if (isToday && !isSelected) {
+                                                        Modifier.border(
+                                                            1.dp,
+                                                            MaterialTheme.colorScheme.primary,
+                                                            CircleShape
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .clickable { selectedDate = cellDate },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = dayNum.toString(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else if (isToday) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1011,15 +1137,7 @@ private fun ChineseDatePickerDialog(
             TextButton(onClick = { onConfirm(selectedDate) }) { Text("确定") }
         },
         dismissButton = {
-            Row {
-                TextButton(
-                    onClick = {
-                        selectedDate = today
-                        displayedMonth = YearMonth.from(today)
-                    }
-                ) { Text("今天") }
-                TextButton(onClick = onDismiss) { Text("取消") }
-            }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -1031,6 +1149,8 @@ private fun ImportExportHubScreen(
     selectedTab: ImportExportTab,
     onSelectTab: (ImportExportTab) -> Unit,
     onBack: () -> Unit,
+    defaultStartDate: String,
+    defaultTotalWeeks: Int,
     jsonInput: String,
     importPreview: ImportPreviewResult?,
     importStrategy: ImportStrategy,
@@ -1042,16 +1162,16 @@ private fun ImportExportHubScreen(
     onBuildNativeExport: () -> String?,
     onBuildShiGuangExport: () -> String?,
     onShowMessage: (String) -> Unit,
-    onSelectOcrMode: (OcrProviderMode) -> Unit,
-    onUpdateRemoteConfig: (RemoteApiConfig) -> Unit,
-    onRunOcr: (Bitmap?) -> Unit,
+    onRunOcr: (Bitmap) -> Unit,
+    onImportFromWebDom: (String) -> Boolean,
+    onClearOcrResults: () -> Unit,
     onSelectOcrDraft: (String) -> Unit,
     onSetOcrFilter: (OcrFilterMode) -> Unit,
     onShiftOcrDays: (Int) -> Unit,
-    onUpdateOcrDraft: (ParsedSessionDraft) -> Unit,
+    onUpdateOcrDraft: (ParsedSessionDraft, Boolean) -> Unit,
     onSplitOcrDraft: (String) -> Unit,
     onDeleteOcrDraft: (String) -> Unit,
-    onCommitOcrDrafts: (ImportStrategy) -> Unit
+    onCommitOcrDrafts: (ImportStrategy, String?, String?, Int?) -> Unit
 ) {
     Scaffold(
         topBar = {
@@ -1070,25 +1190,36 @@ private fun ImportExportHubScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            TabRow(selectedTabIndex = if (selectedTab == ImportExportTab.OCR) 0 else 1) {
+            val selectedIdx = when (selectedTab) {
+                ImportExportTab.OCR -> 0
+                ImportExportTab.WEB -> 1
+                ImportExportTab.JSON -> 2
+            }
+            TabRow(selectedTabIndex = selectedIdx) {
                 Tab(
                     selected = selectedTab == ImportExportTab.OCR,
                     onClick = { onSelectTab(ImportExportTab.OCR) },
-                    text = { Text("OCR 图片识别") }
+                    text = { Text("OCR 识图") }
+                )
+                Tab(
+                    selected = selectedTab == ImportExportTab.WEB,
+                    onClick = { onSelectTab(ImportExportTab.WEB) },
+                    text = { Text("教务导入") }
                 )
                 Tab(
                     selected = selectedTab == ImportExportTab.JSON,
                     onClick = { onSelectTab(ImportExportTab.JSON) },
-                    text = { Text("JSON 导入导出") }
+                    text = { Text("JSON 备份") }
                 )
             }
 
             when (selectedTab) {
                 ImportExportTab.OCR -> OcrProofreadScreen(
                     state = ocrState,
-                    onSelectMode = onSelectOcrMode,
-                    onUpdateRemoteConfig = onUpdateRemoteConfig,
+                    defaultStartDate = defaultStartDate,
+                    defaultTotalWeeks = defaultTotalWeeks,
                     onRunOcr = onRunOcr,
+                    onClearOcrResults = onClearOcrResults,
                     onSelectDraft = onSelectOcrDraft,
                     onSetFilter = onSetOcrFilter,
                     onShiftDays = onShiftOcrDays,
@@ -1096,6 +1227,15 @@ private fun ImportExportHubScreen(
                     onSplitDraft = onSplitOcrDraft,
                     onDeleteDraft = onDeleteOcrDraft,
                     onCommitDrafts = onCommitOcrDrafts
+                )
+
+                ImportExportTab.WEB -> WebScheduleImportScreen(
+                    onExtractedDomJson = { rawJson ->
+                        if (onImportFromWebDom(rawJson)) {
+                            onSelectTab(ImportExportTab.OCR)
+                        }
+                    },
+                    onShowMessage = onShowMessage
                 )
 
                 ImportExportTab.JSON -> JsonImportExportScreen(
@@ -1111,164 +1251,6 @@ private fun ImportExportHubScreen(
                     onShowMessage = onShowMessage
                 )
             }
-        }
-    }
-}
-
-/** 课程提醒设置二级页 */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun ReminderSettingsScreen(
-    settings: ReminderSettings,
-    onBack: () -> Unit,
-    onUpdateSettings: (ReminderSettings) -> Unit,
-    onSendTestReminder: () -> Unit,
-    onShowMessage: (String) -> Unit
-) {
-    val context = LocalContext.current
-    var customMinutesText by remember(settings.minutesBefore) {
-        mutableStateOf(settings.minutesBefore.toString())
-    }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            onUpdateSettings(settings.copy(enabled = true))
-        } else {
-            onShowMessage("未授予通知权限，无法开启课前提醒")
-        }
-    }
-
-    fun requestEnableReminder(enable: Boolean) {
-        if (!enable) {
-            onUpdateSettings(settings.copy(enabled = false))
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
-        }
-        onUpdateSettings(settings.copy(enabled = true))
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("课程提醒设置") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    SwitchSettingRow(
-                        title = "开启课前提醒",
-                        subtitle = "纯本地离线定时提醒，自动按当前课表安排未来 7 天课程",
-                        checked = settings.enabled,
-                        onCheckedChange = ::requestEnableReminder
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SwitchSettingRow(
-                        title = "仅提醒本周课程",
-                        subtitle = "关闭后将忽略单双周限制",
-                        checked = settings.onlyCurrentWeek,
-                        onCheckedChange = { onUpdateSettings(settings.copy(onlyCurrentWeek = it)) }
-                    )
-                }
-            }
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "提前提醒时间（当前：提前 ${settings.minutesBefore} 分钟）",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(5, 10, 15, 20, 30).forEach { minutes ->
-                            FilterChip(
-                                selected = settings.minutesBefore == minutes,
-                                onClick = {
-                                    customMinutesText = minutes.toString()
-                                    onUpdateSettings(settings.copy(minutesBefore = minutes))
-                                },
-                                label = { Text("${minutes}分钟") }
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = customMinutesText,
-                            onValueChange = { text ->
-                                if (text.all { it.isDigit() } && text.length <= 3) {
-                                    customMinutesText = text
-                                }
-                            },
-                            label = { Text("自定义提前分钟数 (1-120)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val parsed = customMinutesText.toIntOrNull()?.coerceIn(1, 120) ?: 15
-                                customMinutesText = parsed.toString()
-                                onUpdateSettings(settings.copy(minutesBefore = parsed))
-                            }
-                        ) {
-                            Text("保存")
-                        }
-                    }
-                }
-            }
-
-            OutlinedButton(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onSendTestReminder
-            ) {
-                Text("发送一条测试提醒")
-            }
-
-            Text(
-                text = "提示：若部分国产 ROM 后台限制较严格，建议在系统设置中为本应用开启通知权限与后台自启动/无限制电池策略，以保证提醒准时送达。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
@@ -1389,50 +1371,130 @@ private fun ScheduleManagerScreen(
         var pickedStartDate by remember { mutableStateOf(defaultMonday) }
         var showCreateDatePicker by remember { mutableStateOf(false) }
         var totalWeeksText by remember { mutableStateOf("20") }
+        var currentWeekText by remember { mutableStateOf("1") }
         var weekStartDay by remember { mutableIntStateOf(1) }
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("新建课表") },
+            title = {
+                Text(
+                    text = "新建课表",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text("课表名称*") },
                         placeholder = { Text("例如：2026 秋季学期") },
-                        singleLine = true
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth(),
+
+                    ScheduleDatePickerRow(
+                        date = pickedStartDate,
                         onClick = { showCreateDatePicker = true }
-                    ) {
-                        Text("开学日期：${formatChineseDate(pickedStartDate.toString())}")
-                    }
-                    OutlinedTextField(
-                        value = totalWeeksText,
-                        onValueChange = { if (it.all { ch -> ch.isDigit() } && it.length <= 2) totalWeeksText = it },
-                        label = { Text("总周数 (1-30)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = currentWeekText,
+                            onValueChange = { input ->
+                                if (input.all { ch -> ch.isDigit() } && input.length <= 2) {
+                                    currentWeekText = input
+                                    val w = input.toIntOrNull()
+                                    if (w != null && w in 1..30) {
+                                        val anchorDay = if (weekStartDay == 7) DayOfWeek.SUNDAY else DayOfWeek.MONDAY
+                                        val thisWeekStart = LocalDate.now().with(TemporalAdjusters.previousOrSame(anchorDay))
+                                        pickedStartDate = thisWeekStart.minusWeeks((w - 1).toLong())
+                                    }
+                                }
+                            },
+                            label = { Text("当前周次") },
+                            suffix = { Text("周") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = totalWeeksText,
+                            onValueChange = { input ->
+                                if (input.all { ch -> ch.isDigit() } && input.length <= 2) {
+                                    totalWeeksText = input
+                                }
+                            },
+                            label = { Text("总周数") },
+                            suffix = { Text("周") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         FilterChip(
                             selected = weekStartDay == 1,
                             onClick = { weekStartDay = 1 },
-                            label = { Text("周一起始") }
+                            label = {
+                                Text(
+                                    text = "周一起始",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
                         )
                         FilterChip(
                             selected = weekStartDay == 7,
                             onClick = { weekStartDay = 7 },
-                            label = { Text("周日起始") }
+                            label = {
+                                Text(
+                                    text = "周日起始",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "点选开学日期或填写当前周次会自动联动校准",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
                 }
             },
             confirmButton = {
-                TextButton(
+                Button(
                     enabled = name.isNotBlank(),
+                    shape = RoundedCornerShape(10.dp),
                     onClick = {
                         onCreateSchedule(
                             name.trim(),
@@ -1454,8 +1516,10 @@ private fun ScheduleManagerScreen(
                 title = "选择开学日期",
                 initialDate = pickedStartDate,
                 onDismiss = { showCreateDatePicker = false },
-                onConfirm = {
-                    pickedStartDate = it
+                onConfirm = { picked ->
+                    pickedStartDate = picked
+                    val safeTotal = (totalWeeksText.toIntOrNull() ?: 20).coerceIn(1, 30)
+                    currentWeekText = WeekUtils.currentWeekIndex(picked.toString(), totalWeeks = safeTotal).toString()
                     showCreateDatePicker = false
                 }
             )
@@ -1548,7 +1612,7 @@ private fun AllCoursesSubScreen(
 }
 
 @Composable
-private fun SectionTitle(title: String) {
+internal fun SectionTitle(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge,
@@ -1559,7 +1623,7 @@ private fun SectionTitle(title: String) {
 }
 
 @Composable
-private fun SwitchSettingRow(
+internal fun SwitchSettingRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -1663,54 +1727,183 @@ private fun NumberPickerDialog(
     onConfirm: (Int) -> Unit
 ) {
     val minValue = 1
-    var valueText by remember(initialValue) { mutableStateOf(initialValue.toString()) }
-    val currentVal = valueText.toIntOrNull()?.coerceIn(minValue, maxValue) ?: initialValue
+    val safeMax = maxValue.coerceAtLeast(minValue)
+    val safeInitial = initialValue.coerceIn(minValue, safeMax)
+    val values = remember(minValue, safeMax) { (minValue..safeMax).toList() }
+    val itemHeight = 52.dp
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitial - minValue)
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
+
+    val currentVal by remember(minValue, safeMax) {
+        derivedStateOf {
+            val itemPx = with(density) { itemHeight.toPx() }
+            val offset = listState.firstVisibleItemScrollOffset
+            val idx = if (offset > itemPx / 2f) {
+                listState.firstVisibleItemIndex + 1
+            } else {
+                listState.firstVisibleItemIndex
+            }
+            (minValue + idx).coerceIn(minValue, safeMax)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Medium
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        enabled = currentVal > minValue,
-                        onClick = { valueText = (currentVal - 1).coerceAtLeast(minValue).toString() }
-                    ) { Text("-") }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (description.isNotBlank()) {
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
-                    OutlinedTextField(
-                        value = valueText,
-                        onValueChange = { input ->
-                            if (input.all { it.isDigit() } && input.length <= 2) {
-                                valueText = input
-                            }
-                        },
-                        suffix = { Text("周") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                // 3 行居中吸附数字滚轮选择器
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(itemHeight * 3),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // 选中行上下两条细分割线
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = itemHeight)
+                            .fillMaxWidth(0.92f),
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = itemHeight)
+                            .fillMaxWidth(0.92f),
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                     )
 
-                    OutlinedButton(
-                        enabled = currentVal < maxValue,
-                        onClick = { valueText = (currentVal + 1).coerceAtMost(maxValue).toString() }
-                    ) { Text("+") }
+                    LazyColumn(
+                        state = listState,
+                        flingBehavior = flingBehavior,
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        item(key = "pad_top") {
+                            Spacer(modifier = Modifier.height(itemHeight))
+                        }
+                        items(values, key = { it }) { num ->
+                            val isSelected = num == currentVal
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(itemHeight)
+                                    .clickable {
+                                        scope.launch {
+                                            listState.animateScrollToItem((num - minValue).coerceAtLeast(0))
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = num.toString(),
+                                    fontSize = if (isSelected) 26.sp else 18.sp,
+                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    }
+                                )
+                            }
+                        }
+                        item(key = "pad_bottom") {
+                            Spacer(modifier = Modifier.height(itemHeight))
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(currentVal) }) { Text("确定") }
+            Button(
+                shape = RoundedCornerShape(22.dp),
+                onClick = { onConfirm(currentVal) }
+            ) {
+                Text("确定")
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            FilledTonalButton(
+                shape = RoundedCornerShape(22.dp),
+                onClick = onDismiss
+            ) {
+                Text("取消")
+            }
         }
     )
+}
+
+/** 统一的新建课表开学日期选择卡片行（透明底与 OutlinedTextField 视觉完全融合） */
+@Composable
+internal fun ScheduleDatePickerRow(
+    date: LocalDate,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.CalendarMonth,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "开学日期",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${date.year}年${date.monthValue}月${date.dayOfMonth}日",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "选择日期",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }

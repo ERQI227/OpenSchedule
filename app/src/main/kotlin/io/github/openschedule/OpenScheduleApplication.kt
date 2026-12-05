@@ -4,8 +4,7 @@ import android.app.Application
 import io.github.openschedule.core.database.AppDatabase
 import io.github.openschedule.core.database.ScheduleRepository
 import io.github.openschedule.data.AppPreferences
-import io.github.openschedule.ocr.provider.LocalOfflineDemoOcrProvider
-import io.github.openschedule.ocr.provider.RemoteApiOcrProviderSkeleton
+import io.github.openschedule.ocr.PaddleOcrOnnxProvider
 import io.github.openschedule.ocr.provider.ScheduleOcrProvider
 import io.github.openschedule.reminder.CourseReminderScheduler
 
@@ -15,10 +14,5 @@ class OpenScheduleApplication : Application() {
     val repository: ScheduleRepository by lazy { ScheduleRepository(database) }
     val appPreferences: AppPreferences by lazy { AppPreferences(this) }
     val reminderScheduler: CourseReminderScheduler by lazy { CourseReminderScheduler(this) }
-    val ocrProviders: List<ScheduleOcrProvider> by lazy {
-        listOf(
-            LocalOfflineDemoOcrProvider(),
-            RemoteApiOcrProviderSkeleton()
-        )
-    }
+    val ocrProvider: ScheduleOcrProvider by lazy { PaddleOcrOnnxProvider(this) }
 }

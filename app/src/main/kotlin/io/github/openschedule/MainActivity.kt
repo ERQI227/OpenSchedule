@@ -2,13 +2,19 @@ package io.github.openschedule
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -31,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.ui.MainViewModel
 import io.github.openschedule.ui.mine.ImportExportTab
 import io.github.openschedule.ui.mine.MineSubPage
@@ -38,6 +45,7 @@ import io.github.openschedule.ui.mine.MineTabRoot
 import io.github.openschedule.ui.schedule.TodayScheduleScreen
 import io.github.openschedule.ui.schedule.WeekScheduleScreen
 import io.github.openschedule.ui.theme.OpenScheduleTheme
+import io.github.openschedule.widget.ScheduleWidgetUpdater
 
 private data class IncomingRouteRequest(
     val id: Long,
@@ -54,18 +62,41 @@ class MainActivity : ComponentActivity() {
             repository = app.repository,
             appPreferences = app.appPreferences,
             reminderScheduler = app.reminderScheduler,
-            ocrProviders = app.ocrProviders
+            ocrProvider = app.ocrProvider,
+            onRefreshWidgets = { ScheduleWidgetUpdater.refreshAll(app) }
         )
     }
 
     private var pendingRoute by mutableStateOf<IncomingRouteRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         handleIncomingShareIntent(intent)
 
         setContent {
-            OpenScheduleTheme {
+            val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val darkTheme = when (themeMode) {
+                ThemeMode.FOLLOW_SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
+            OpenScheduleTheme(darkTheme = darkTheme) {
                 OpenScheduleRoot(
                     viewModel = viewModel,
                     pendingRoute = pendingRoute,
@@ -93,13 +124,15 @@ class MainActivity : ComponentActivity() {
             val bitmap = runCatching {
                 contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
             }.getOrNull()
-            pendingRoute = IncomingRouteRequest(
-                id = System.nanoTime(),
-                tabIndex = 2,
-                mineSubPage = MineSubPage.IMPORT_EXPORT,
-                importExportTab = ImportExportTab.OCR
-            )
-            viewModel.runOcrOnBitmap(bitmap)
+            if (bitmap != null) {
+                pendingRoute = IncomingRouteRequest(
+                    id = System.nanoTime(),
+                    tabIndex = 2,
+                    mineSubPage = MineSubPage.IMPORT_EXPORT,
+                    importExportTab = ImportExportTab.OCR
+                )
+                viewModel.runOcrOnBitmap(bitmap)
+            }
         } else if (uri != null && (mime.contains("json") || mime.startsWith("text/"))) {
             val text = runCatching {
                 contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
@@ -123,8 +156,12 @@ private fun OpenScheduleRoot(
     pendingRoute: IncomingRouteRequest?,
     onConsumePendingRoute: () -> Unit
 ) {
-    // 默认选中 Tab 1「课表」
-    var selectedTab by rememberSaveable { mutableIntStateOf(1) }
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val startPage by viewModel.startPage.collectAsStateWithLifecycle()
+    val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+
+    // 按用户在「更多 -> 启动页面设置」选择的默认首页初始化
+    var selectedTab by rememberSaveable { mutableIntStateOf(viewModel.startPage.value.tabIndex) }
     var mineSubPage by rememberSaveable { mutableStateOf(MineSubPage.HOME) }
     var importExportTab by rememberSaveable { mutableStateOf(ImportExportTab.OCR) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -134,6 +171,7 @@ private fun OpenScheduleRoot(
     val selectedWeek by viewModel.selectedWeek.collectAsStateWithLifecycle()
     val displaySettings by viewModel.displaySettings.collectAsStateWithLifecycle()
     val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
+    val upcomingReminders by viewModel.upcomingReminders.collectAsStateWithLifecycle()
     val jsonInput by viewModel.jsonInputText.collectAsStateWithLifecycle()
     val importPreview by viewModel.importPreview.collectAsStateWithLifecycle()
     val importStrategy by viewModel.selectedImportStrategy.collectAsStateWithLifecycle()
@@ -170,8 +208,8 @@ private fun OpenScheduleRoot(
                     NavigationBarItem(
                         selected = selectedTab == index,
                         onClick = {
-                            if (index == 2 && selectedTab == 2) {
-                                // 再次点击「我的」快速回到「我的」主页
+                            // 从「我的」子页切换至今日课表/课表，或从课表切回「我的」，或再次点击「我的」，均重置回到「我的」主页
+                            if (selectedTab != index || index == 2) {
                                 mineSubPage = MineSubPage.HOME
                             }
                             selectedTab = index
@@ -183,7 +221,11 @@ private fun OpenScheduleRoot(
             }
         }
     ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
+        Box(
+            modifier = Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding)
+        ) {
             when (selectedTab) {
                 0 -> TodayScheduleScreen(
                     bundle = currentBundle,
@@ -211,12 +253,20 @@ private fun OpenScheduleRoot(
                     selectedWeek = selectedWeek,
                     displaySettings = displaySettings,
                     reminderSettings = reminderSettings,
+                    upcomingReminders = upcomingReminders,
+                    themeMode = themeMode,
+                    startPage = startPage,
+                    updateCheckState = updateCheckState,
                     jsonInput = jsonInput,
                     importPreview = importPreview,
                     importStrategy = importStrategy,
                     ocrState = ocrState,
                     onSetShowNonCurrentWeek = viewModel::setShowNonCurrentWeekCourses,
                     onSetShowWeekend = viewModel::setShowWeekend,
+                    onSelectThemeMode = viewModel::setThemeMode,
+                    onSelectStartPage = viewModel::setStartPage,
+                    onCheckUpdate = viewModel::checkForUpdate,
+                    onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                     onUpdateStartDate = viewModel::updateStartDate,
                     onUpdateTotalWeeks = viewModel::updateTotalWeeks,
                     onSetCurrentWeek = viewModel::setCurrentWeekAndCalibrateStartDate,
@@ -224,6 +274,7 @@ private fun OpenScheduleRoot(
                     onUpdateTimeSlots = viewModel::updateTimeSlots,
                     onResetDefaultTimeSlots = viewModel::resetDefaultTimeSlots,
                     onUpdateReminderSettings = viewModel::updateReminderSettings,
+                    onRefreshReminders = viewModel::refreshReminders,
                     onSendTestReminder = viewModel::sendTestReminder,
                     onSwitchSchedule = viewModel::switchSchedule,
                     onCreateSchedule = viewModel::createSchedule,
@@ -238,9 +289,9 @@ private fun OpenScheduleRoot(
                     onBuildNativeExport = viewModel::buildNativeExportJson,
                     onBuildShiGuangExport = viewModel::buildShiGuangExportJson,
                     onShowMessage = viewModel::showToast,
-                    onSelectOcrMode = viewModel::selectOcrMode,
-                    onUpdateRemoteConfig = viewModel::updateRemoteApiConfig,
                     onRunOcr = viewModel::runOcrOnBitmap,
+                    onImportFromWebDom = viewModel::importFromWebDomJson,
+                    onClearOcrResults = viewModel::clearOcrResults,
                     onSelectOcrDraft = viewModel::selectOcrDraft,
                     onSetOcrFilter = viewModel::setOcrFilter,
                     onShiftOcrDays = viewModel::shiftOcrDays,

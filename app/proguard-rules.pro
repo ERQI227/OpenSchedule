@@ -23,5 +23,15 @@
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
 
-# 3. 广播接收器与系统反射入口
+# 3. 广播接收器、桌面小组件与系统反射入口
 -keep public class io.github.openschedule.reminder.CourseReminderReceiver { *; }
+-keep public class io.github.openschedule.reminder.ReminderBootReceiver { *; }
+-keep public class io.github.openschedule.widget.TodayScheduleWidgetProvider { *; }
+-keep public class io.github.openschedule.widget.TodayScheduleWidgetService { *; }
+-keep public class io.github.openschedule.widget.TodayCompactWidgetProvider { *; }
+-keep public class io.github.openschedule.widget.TodayCompactWidgetService { *; }
+-keep public class io.github.openschedule.widget.NextClassWidgetProvider { *; }
+
+# 4. ONNX Runtime 端侧离线 PP-OCRv4 保留规则
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

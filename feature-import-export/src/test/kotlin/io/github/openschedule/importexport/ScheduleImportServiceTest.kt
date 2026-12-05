@@ -136,4 +136,99 @@ class ScheduleImportServiceTest {
         assertTrue(parsed is ImportPreviewResult.TimeSlotsReady)
         assertEquals(2, (parsed as ImportPreviewResult.TimeSlotsReady).timeSlots.size)
     }
+
+    @Test
+    fun `detects and roundtrips ShiGuang full backup document with null fields and config`() {
+        val fullBackupJson = """
+            {
+              "courses": [
+                {
+                  "id": "10ecd11c-ca8f-403b-9896-47df6a301d0c",
+                  "name": "网页设计与制作",
+                  "teacher": "马欢",
+                  "position": "关山校区 软件开发实训室2（8605）",
+                  "day": 1,
+                  "startSection": 1,
+                  "endSection": 2,
+                  "color": 0,
+                  "weeks": [6,7,8,9,10,11,12,13,14,15,16,17,18],
+                  "isCustomTime": false,
+                  "customStartTime": null,
+                  "customEndTime": null,
+                  "remark": null
+                },
+                {
+                  "id": "0f77d492-6c75-455a-878b-1e412eed1ec7",
+                  "name": "网页设计与制作",
+                  "teacher": "马欢",
+                  "position": "关山校区 软件开发实训室2（8605）",
+                  "day": 1,
+                  "startSection": 3,
+                  "endSection": 4,
+                  "color": 0,
+                  "weeks": [6,7,8,9,10,11,12,13,14,15,16,17,18],
+                  "isCustomTime": false,
+                  "customStartTime": null,
+                  "customEndTime": null,
+                  "remark": null
+                },
+                {
+                  "id": "2a0ea88b-76e3-430e-9831-f459baeaf2d3",
+                  "name": "心理健康教育Ⅰ",
+                  "teacher": "孟广娟",
+                  "position": "关山校区 多教6107",
+                  "day": 3,
+                  "startSection": 7,
+                  "endSection": 8,
+                  "color": 8,
+                  "weeks": [8,9,10,11],
+                  "isCustomTime": false,
+                  "customStartTime": null,
+                  "customEndTime": null,
+                  "remark": "26区块链1班;26软件1班;26软件2班"
+                }
+              ],
+              "timeSlots": [
+                {"number":1,"startTime":"08:00","endTime":"08:45"},
+                {"number":2,"startTime":"08:55","endTime":"09:40"},
+                {"number":3,"startTime":"10:00","endTime":"10:45"},
+                {"number":4,"startTime":"10:55","endTime":"11:40"},
+                {"number":5,"startTime":"14:00","endTime":"14:45"},
+                {"number":6,"startTime":"14:55","endTime":"15:40"},
+                {"number":7,"startTime":"16:00","endTime":"16:45"},
+                {"number":8,"startTime":"16:55","endTime":"17:40"},
+                {"number":9,"startTime":"18:30","endTime":"19:15"},
+                {"number":10,"startTime":"19:25","endTime":"20:10"}
+              ],
+              "config": {
+                "semesterStartDate": "2026-08-31",
+                "semesterTotalWeeks": 20,
+                "defaultClassDuration": 45,
+                "defaultBreakDuration": 10,
+                "firstDayOfWeek": 1
+              }
+            }
+        """.trimIndent()
+
+        val result = ScheduleImportService.parseAndValidate(fullBackupJson, fallback)
+        assertTrue(result is ImportPreviewResult.ScheduleReady)
+        val ready = result as ImportPreviewResult.ScheduleReady
+        assertEquals(DetectedJsonFormat.SHIGUANG_BACKUP, ready.detectedFormat)
+        assertTrue(ready.report.canImport)
+
+        val bundle = ready.report.normalizedBundle
+        assertEquals("2026-08-31", bundle.schedule.startDate)
+        assertEquals(20, bundle.schedule.totalWeeks)
+        assertEquals(10, bundle.schedule.maxNodesPerDay)
+        assertEquals(10, bundle.timeSlots.size)
+        assertEquals(2, bundle.courses.size)
+        assertEquals(2, bundle.courses.first { it.name == "网页设计与制作" }.sessions.size)
+        assertEquals("26区块链1班;26软件1班;26软件2班", bundle.courses.first { it.name == "心理健康教育Ⅰ" }.note)
+
+        // 再导出为拾光完整备份包后应可再次识别通过
+        val exported = ShiGuangAdapter.encodeBackupDocument(bundle)
+        val roundtrip = ScheduleImportService.parseAndValidate(exported, fallback)
+        assertTrue(roundtrip is ImportPreviewResult.ScheduleReady)
+        assertEquals(DetectedJsonFormat.SHIGUANG_BACKUP, (roundtrip as ImportPreviewResult.ScheduleReady).detectedFormat)
+    }
 }

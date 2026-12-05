@@ -103,7 +103,7 @@ fun JsonImportExportScreen(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "自动识别「简时标准 v1.0」与「拾光课程表 CourseJsonModel[] / TimeSlotJsonModel[]」",
+            text = "自动识别「简时标准 v1.0」与「拾光课程表完整备份 / 课程列表 / 作息时间表」",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
