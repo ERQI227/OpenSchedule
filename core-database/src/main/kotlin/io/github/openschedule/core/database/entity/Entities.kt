@@ -90,6 +90,28 @@ data class CourseSessionEntity(
     @ColumnInfo(name = "source_type") val sourceType: String
 )
 
+@Entity(
+    tableName = "schedule_adjustments",
+    foreignKeys = [
+        ForeignKey(
+            entity = ScheduleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["schedule_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["schedule_id", "date"], unique = true)]
+)
+data class ScheduleAdjustmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "schedule_id") val scheduleId: Long,
+    val date: String,
+    val type: String,
+    @ColumnInfo(name = "source_date") val sourceDate: String?,
+    @ColumnInfo(name = "source_day_of_week") val sourceDayOfWeek: Int?,
+    val note: String
+)
+
 data class CourseWithSessionsRelation(
     @Embedded val course: CourseEntity,
     @Relation(
@@ -111,5 +133,10 @@ data class ScheduleWithDetailsRelation(
         parentColumn = "id",
         entityColumn = "schedule_id"
     )
-    val courses: List<CourseWithSessionsRelation>
+    val courses: List<CourseWithSessionsRelation>,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "schedule_id"
+    )
+    val adjustments: List<ScheduleAdjustmentEntity>
 )

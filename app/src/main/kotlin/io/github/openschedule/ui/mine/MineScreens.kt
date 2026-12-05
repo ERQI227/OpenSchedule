@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EventBusy
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
@@ -100,6 +101,7 @@ import androidx.core.content.ContextCompat
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.DefaultTimeSlots
 import io.github.openschedule.core.model.ImportStrategy
+import io.github.openschedule.core.model.ScheduleAdjustment
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
 import io.github.openschedule.core.model.TimeSlot
@@ -108,6 +110,7 @@ import io.github.openschedule.data.DisplaySettings
 import io.github.openschedule.data.ReminderSettings
 import io.github.openschedule.data.StartPage
 import io.github.openschedule.data.ThemeMode
+import io.github.openschedule.importexport.IcsExporter
 import io.github.openschedule.importexport.ImportPreviewResult
 import io.github.openschedule.ocr.provider.ParsedSessionDraft
 import io.github.openschedule.reminder.PlannedReminderPreview
@@ -130,6 +133,7 @@ enum class MineSubPage {
     TIME_SLOTS,
     IMPORT_EXPORT,
     REMINDER,
+    ADJUSTMENTS,
     MANAGE_SCHEDULES,
     ALL_COURSES,
     MORE,
@@ -192,6 +196,8 @@ fun MineTabRoot(
     onUpdateReminderSettings: (ReminderSettings) -> Unit,
     onRefreshReminders: () -> Unit,
     onSendTestReminder: () -> Unit,
+    onSaveAdjustment: (ScheduleAdjustment) -> Unit,
+    onDeleteAdjustment: (Long) -> Unit,
     onSwitchSchedule: (Long) -> Unit,
     onCreateSchedule: (String, String, Int, Int) -> Unit,
     onRenameSchedule: (ScheduleConfig, String) -> Unit,
@@ -204,6 +210,7 @@ fun MineTabRoot(
     onConfirmJsonImport: () -> Unit,
     onBuildNativeExport: () -> String?,
     onBuildShiGuangExport: () -> String?,
+    onBuildIcsExport: () -> IcsExporter.ExportResult?,
     onShowMessage: (String) -> Unit,
     onRunOcr: (Bitmap) -> Unit,
     onImportFromWebDom: (String) -> Boolean,
@@ -240,6 +247,7 @@ fun MineTabRoot(
             onOpenTimeSlots = { onNavigateSubPage(MineSubPage.TIME_SLOTS) },
             onOpenImportExport = { onNavigateSubPage(MineSubPage.IMPORT_EXPORT) },
             onOpenReminder = { onNavigateSubPage(MineSubPage.REMINDER) },
+            onOpenAdjustments = { onNavigateSubPage(MineSubPage.ADJUSTMENTS) },
             onOpenManageSchedules = { onNavigateSubPage(MineSubPage.MANAGE_SCHEDULES) },
             onOpenAllCourses = { onNavigateSubPage(MineSubPage.ALL_COURSES) },
             onOpenMore = { onNavigateSubPage(MineSubPage.MORE) }
@@ -268,6 +276,7 @@ fun MineTabRoot(
             onConfirmJsonImport = onConfirmJsonImport,
             onBuildNativeExport = onBuildNativeExport,
             onBuildShiGuangExport = onBuildShiGuangExport,
+            onBuildIcsExport = onBuildIcsExport,
             onShowMessage = onShowMessage,
             onRunOcr = onRunOcr,
             onImportFromWebDom = onImportFromWebDom,
@@ -289,6 +298,13 @@ fun MineTabRoot(
             onRefreshReminders = onRefreshReminders,
             onSendTestReminder = onSendTestReminder,
             onShowMessage = onShowMessage
+        )
+
+        MineSubPage.ADJUSTMENTS -> AdjustmentSettingsScreen(
+            bundle = bundle,
+            onBack = { onNavigateSubPage(MineSubPage.HOME) },
+            onSaveAdjustment = onSaveAdjustment,
+            onDeleteAdjustment = onDeleteAdjustment
         )
 
         MineSubPage.MANAGE_SCHEDULES -> ScheduleManagerScreen(
@@ -342,6 +358,7 @@ private fun MineHomeScreen(
     onOpenTimeSlots: () -> Unit,
     onOpenImportExport: () -> Unit,
     onOpenReminder: () -> Unit,
+    onOpenAdjustments: () -> Unit,
     onOpenManageSchedules: () -> Unit,
     onOpenAllCourses: () -> Unit,
     onOpenMore: () -> Unit
@@ -477,7 +494,7 @@ private fun MineHomeScreen(
                 NavigationEntryRow(
                     icon = Icons.Default.FileUpload,
                     title = "课程导入导出",
-                    subtitle = "PP-OCRv4 识图 · 教务网页直导 · JSON 备份",
+                    subtitle = "PP-OCRv4 识图 · 教务网页直导 · 备份 / 日历(.ics)",
                     onClick = onOpenImportExport
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -491,6 +508,14 @@ private fun MineHomeScreen(
                     title = "课程提醒设置",
                     subtitle = if (reminderSummary.isNotEmpty()) "已开启 · $reminderSummary" else "未开启",
                     onClick = onOpenReminder
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                val adjustmentCount = bundle?.adjustments?.size ?: 0
+                NavigationEntryRow(
+                    icon = Icons.Default.EventBusy,
+                    title = "节假日与调休",
+                    subtitle = if (adjustmentCount > 0) "已配置 $adjustmentCount 条规则 · 全链路自动生效" else "放假停课 / 调休补课，联动课表、提醒与小组件",
+                    onClick = onOpenAdjustments
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 NavigationEntryRow(
@@ -1172,6 +1197,7 @@ private fun ImportExportHubScreen(
     onConfirmJsonImport: () -> Unit,
     onBuildNativeExport: () -> String?,
     onBuildShiGuangExport: () -> String?,
+    onBuildIcsExport: () -> IcsExporter.ExportResult?,
     onShowMessage: (String) -> Unit,
     onRunOcr: (Bitmap) -> Unit,
     onImportFromWebDom: (String) -> Boolean,
@@ -1220,7 +1246,7 @@ private fun ImportExportHubScreen(
                 Tab(
                     selected = selectedTab == ImportExportTab.JSON,
                     onClick = { onSelectTab(ImportExportTab.JSON) },
-                    text = { Text("JSON 备份") }
+                    text = { Text("备份 / 日历") }
                 )
             }
 
@@ -1259,6 +1285,7 @@ private fun ImportExportHubScreen(
                     onConfirmImport = onConfirmJsonImport,
                     onBuildNativeExport = onBuildNativeExport,
                     onBuildShiGuangExport = onBuildShiGuangExport,
+                    onBuildIcsExport = onBuildIcsExport,
                     onShowMessage = onShowMessage
                 )
             }

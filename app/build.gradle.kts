@@ -21,11 +21,28 @@ android {
         applicationId = "io.github.openschedule"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.2.1"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        versionCode = 27
+        versionName = "0.3.0"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
         }
+    }
+
+    packaging {
+        jniLibs {
+            // 真机仅保留 ARM 双架构，避免 universal 包被模拟器 x86/x86_64 库撑大近一倍
+            excludes += listOf("lib/x86/**", "lib/x86_64/**")
+        }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     signingConfigs {
@@ -91,5 +108,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.onnxruntime.android)
 
+    testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

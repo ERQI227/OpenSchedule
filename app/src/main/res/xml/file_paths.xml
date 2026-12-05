@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 仅暴露临时导出的课表长图与 .ics 日历文件用于系统分享 -->
+    <cache-path name="exports" path="exports/" />
+</paths>

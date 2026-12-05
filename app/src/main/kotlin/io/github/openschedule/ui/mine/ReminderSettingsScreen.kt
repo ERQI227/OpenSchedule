@@ -72,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -500,6 +501,9 @@ private fun PermissionCheckRow(
     granted: Boolean,
     onClick: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val okColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    val warnColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -510,7 +514,7 @@ private fun PermissionCheckRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (granted) Color(0xFF15803D) else Color(0xFFD97706),
+            tint = if (granted) okColor else warnColor,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -527,7 +531,7 @@ private fun PermissionCheckRow(
             Icon(
                 imageVector = Icons.Default.CheckCircle,
                 contentDescription = "已开启",
-                tint = Color(0xFF15803D),
+                tint = okColor,
                 modifier = Modifier.size(20.dp)
             )
         } else {
@@ -535,7 +539,7 @@ private fun PermissionCheckRow(
                 Icon(
                     imageVector = Icons.Default.Warning,
                     contentDescription = "去开启",
-                    tint = Color(0xFFD97706),
+                    tint = warnColor,
                     modifier = Modifier.size(18.dp)
                 )
                 Icon(
@@ -631,10 +635,19 @@ private fun SummaryScheduleRow(
 
 @Composable
 private fun UpcomingReminderItemRow(item: PlannedReminderPreview) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val (badgeBg, badgeFg) = when (item.kind) {
         ReminderKind.CLASS_BEFORE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        ReminderKind.MORNING_SUMMARY -> Color(0xFFFEF3C7) to Color(0xFF92400E)
-        ReminderKind.EVENING_PREVIEW -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
+        ReminderKind.MORNING_SUMMARY -> if (isDark) {
+            Color(0xFF451A03) to Color(0xFFFDE68A)
+        } else {
+            Color(0xFFFEF3C7) to Color(0xFF92400E)
+        }
+        ReminderKind.EVENING_PREVIEW -> if (isDark) {
+            Color(0xFF1E1B4B) to Color(0xFFC7D2FE)
+        } else {
+            Color(0xFFE0E7FF) to Color(0xFF3730A3)
+        }
     }
     Row(
         modifier = Modifier

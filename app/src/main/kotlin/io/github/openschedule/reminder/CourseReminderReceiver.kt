@@ -24,6 +24,23 @@ import kotlinx.coroutines.launch
 class CourseReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val widgetRefreshOnly = intent.getBooleanExtra(EXTRA_WIDGET_REFRESH_ONLY, false)
+        if (widgetRefreshOnly) {
+            ScheduleWidgetUpdater.refreshAll(context)
+            val app = context.applicationContext as? OpenScheduleApplication ?: return
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val bundle = app.repository.getCurrentScheduleBundleOnce()
+                    app.reminderScheduler.scheduleNextWidgetRefresh(bundle)
+                } catch (_: Throwable) {
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "课程提醒"
         val content = intent.getStringExtra(EXTRA_CONTENT) ?: "即将开始上课，请做好准备"
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 1001)
@@ -66,6 +83,7 @@ class CourseReminderReceiver : BroadcastReceiver() {
         const val EXTRA_CONTENT = "extra_content"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_ALERT_STYLE = "extra_alert_style"
+        const val EXTRA_WIDGET_REFRESH_ONLY = "extra_widget_refresh_only"
 
         fun channelIdFor(style: ReminderAlertStyle): String = when (style) {
             ReminderAlertStyle.SOUND_AND_VIBRATE -> CHANNEL_SOUND_VIBRATE

@@ -3,14 +3,17 @@ package io.github.openschedule.core.database
 import androidx.room.withTransaction
 import io.github.openschedule.core.database.entity.CourseEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
+import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
 import io.github.openschedule.core.database.entity.ScheduleEntity
 import io.github.openschedule.core.database.entity.ScheduleWithDetailsRelation
 import io.github.openschedule.core.database.entity.TimeSlotEntity
+import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
 import io.github.openschedule.core.model.DefaultTimeSlots
 import io.github.openschedule.core.model.ImportStrategy
+import io.github.openschedule.core.model.ScheduleAdjustment
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
 import io.github.openschedule.core.model.ScheduleValidator
@@ -190,6 +193,16 @@ class ScheduleRepository(private val database: AppDatabase) {
         dao.deleteCourse(courseId)
     }
 
+    /** 新增或覆盖指定日期的放假/调休规则 */
+    suspend fun upsertAdjustment(scheduleId: Long, adjustment: ScheduleAdjustment): Long {
+        return dao.upsertAdjustment(adjustment.toEntity(scheduleId))
+    }
+
+    /** 删除单条放假/调休规则 */
+    suspend fun deleteAdjustment(adjustmentId: Long) {
+        dao.deleteAdjustment(adjustmentId)
+    }
+
     suspend fun getCurrentScheduleBundleOnce(): ScheduleBundle? =
         dao.getCurrentScheduleDetails()?.toDomain()
 
@@ -226,6 +239,9 @@ class ScheduleRepository(private val database: AppDatabase) {
                         }
                     )
                     insertCoursesWithSessions(newId, bundle.courses)
+                    if (bundle.adjustments.isNotEmpty()) {
+                        dao.upsertAdjustments(bundle.adjustments.map { it.toEntity(newId) })
+                    }
                     newId to 0
                 }
 
@@ -250,6 +266,10 @@ class ScheduleRepository(private val database: AppDatabase) {
                         )
                     }
                     insertCoursesWithSessions(targetId, bundle.courses)
+                    dao.deleteAdjustmentsBySchedule(targetId)
+                    if (bundle.adjustments.isNotEmpty()) {
+                        dao.upsertAdjustments(bundle.adjustments.map { it.toEntity(targetId) })
+                    }
                     targetId to 0
                 }
 
@@ -357,12 +377,35 @@ class ScheduleRepository(private val database: AppDatabase) {
                 }
             )
         }
+        val domainAdjustments = adjustments
+            .sortedBy { it.date }
+            .map { a ->
+                ScheduleAdjustment(
+                    id = a.id,
+                    date = a.date,
+                    type = runCatching { AdjustmentType.valueOf(a.type) }.getOrDefault(AdjustmentType.HOLIDAY),
+                    sourceDate = a.sourceDate,
+                    sourceDayOfWeek = a.sourceDayOfWeek,
+                    note = a.note
+                )
+            }
         return ScheduleBundle(
             schedule = schedule.toDomain(),
             timeSlots = slots,
-            courses = domainCourses
+            courses = domainCourses,
+            adjustments = domainAdjustments
         )
     }
+
+    private fun ScheduleAdjustment.toEntity(scheduleId: Long) = ScheduleAdjustmentEntity(
+        id = id,
+        scheduleId = scheduleId,
+        date = date.trim(),
+        type = type.name,
+        sourceDate = sourceDate?.trim()?.takeIf { it.isNotBlank() },
+        sourceDayOfWeek = sourceDayOfWeek?.coerceIn(1, 7),
+        note = note.trim()
+    )
 
     private fun CourseSession.toEntity(courseId: Long) = CourseSessionEntity(
         courseId = courseId,

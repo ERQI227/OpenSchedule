@@ -1,8 +1,8 @@
 package io.github.openschedule.widget
 
-import android.graphics.Color
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.ScheduleBundle
+import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
 import java.time.LocalDate
 import java.time.LocalTime
@@ -43,14 +43,6 @@ internal object ScheduleWidgetData {
         nowDate: LocalDate = LocalDate.now(),
         nowTime: LocalTime = LocalTime.now()
     ): List<WidgetCourseItem> {
-        val weekIndex = WeekUtils.currentWeekIndex(
-            startDateStr = bundle.schedule.startDate,
-            today = targetDate,
-            totalWeeks = bundle.schedule.totalWeeks
-        )
-        val dayOfWeek = targetDate.dayOfWeek.value
-        val slotByNode = bundle.timeSlots.associateBy { it.node }
-
         // 与主课表保持一致的一课一色解析
         val usedColors = mutableSetOf<String>()
         val colorByCourseId = bundle.courses.associate { c ->
@@ -63,47 +55,26 @@ internal object ScheduleWidgetData {
             c.id to parseColorIntSafe(hex)
         }
 
-        val rawList = mutableListOf<WidgetCourseItem>()
-        for (course in bundle.courses) {
-            val colorInt = colorByCourseId[course.id] ?: Color.parseColor("#FFCC99")
-            for (session in course.sessions) {
-                if (session.dayOfWeek != dayOfWeek) continue
-                if (!session.isActiveInWeek(weekIndex)) continue
-
-                val startStr = if (session.isCustomTime) {
-                    session.customStartTime ?: "08:00"
-                } else {
-                    slotByNode[session.startNode ?: 1]?.startTime ?: "08:00"
-                }
-                val endStr = if (session.isCustomTime) {
-                    session.customEndTime ?: "09:40"
-                } else {
-                    slotByNode[session.endNode ?: (session.startNode ?: 1)]?.endTime ?: startStr
-                }
-                val startTime = runCatching { LocalTime.parse(startStr) }.getOrDefault(LocalTime.of(8, 0))
-                val endTime = runCatching { LocalTime.parse(endStr) }.getOrDefault(startTime.plusMinutes(45))
-
-                val teacher = session.teacherOverride.ifBlank { course.teacher }
-                val timeSummary = if (session.isCustomTime) {
-                    "$startStr-$endStr"
-                } else {
-                    "${session.timeLabel()} · $startStr-$endStr"
-                }
-
-                rawList += WidgetCourseItem(
-                    courseName = course.name,
-                    colorInt = colorInt,
-                    timeSummary = timeSummary,
-                    location = session.location.trim(),
-                    teacher = teacher.trim(),
-                    status = WidgetClassStatus.UPCOMING,
-                    startTime = startTime,
-                    endTime = endTime
-                )
+        // 统一走 ScheduleDateResolver，天然联动放假停课与调休补课
+        val resolvedItems = ScheduleDateResolver.activeSessionsForDate(bundle, targetDate)
+        val sorted = resolvedItems.map { resolved ->
+            val colorInt = colorByCourseId[resolved.course.id] ?: DEFAULT_COURSE_COLOR_INT
+            val timeSummary = if (resolved.session.isCustomTime) {
+                "${resolved.startTimeStr}-${resolved.endTimeStr}"
+            } else {
+                "${resolved.session.timeLabel()} · ${resolved.startTimeStr}-${resolved.endTimeStr}"
             }
+            WidgetCourseItem(
+                courseName = resolved.course.name,
+                colorInt = colorInt,
+                timeSummary = timeSummary,
+                location = resolved.location,
+                teacher = resolved.teacher,
+                status = WidgetClassStatus.UPCOMING,
+                startTime = resolved.startTime,
+                endTime = resolved.endTime
+            )
         }
-
-        val sorted = rawList.sortedBy { it.startTime }
         if (targetDate != nowDate) {
             val status = if (targetDate.isBefore(nowDate)) WidgetClassStatus.FINISHED else WidgetClassStatus.UPCOMING
             return sorted.map { it.copy(status = status) }
@@ -137,7 +108,7 @@ internal object ScheduleWidgetData {
                 courseName = "点击导入课表",
                 timeLine = "支持 OCR 识图与教务直导",
                 locationLine = "",
-                colorInt = Color.parseColor("#93C5FD")
+                colorInt = parseColorIntSafe("#93C5FD")
             )
         }
 
@@ -199,10 +170,19 @@ internal object ScheduleWidgetData {
             courseName = "近期没有课程",
             timeLine = "好好休息或自主学习吧",
             locationLine = bundle.schedule.name,
-            colorInt = Color.parseColor("#A7F3D0")
+            colorInt = parseColorIntSafe("#A7F3D0")
         )
     }
 
-    private fun parseColorIntSafe(hex: String): Int =
-        runCatching { Color.parseColor(hex) }.getOrDefault(Color.parseColor("#FFCC99"))
+    private const val DEFAULT_COURSE_COLOR_INT: Int = 0xFFFFCC99.toInt()
+
+    /** 纯 Kotlin 十六进制颜色解析（支持 #RRGGBB 与 #AARRGGBB，不依赖 Android Color stub，便于 JVM 单测） */
+    internal fun parseColorIntSafe(hex: String): Int {
+        val cleaned = hex.trim().removePrefix("#")
+        return when (cleaned.length) {
+            6 -> cleaned.toLongOrNull(16)?.let { (0xFF000000L or it).toInt() } ?: DEFAULT_COURSE_COLOR_INT
+            8 -> cleaned.toLongOrNull(16)?.toInt() ?: DEFAULT_COURSE_COLOR_INT
+            else -> DEFAULT_COURSE_COLOR_INT
+        }
+    }
 }

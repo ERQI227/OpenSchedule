@@ -25,12 +25,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.openschedule.core.model.ImportStrategy
 import io.github.openschedule.core.model.IssueSeverity
+import io.github.openschedule.importexport.IcsExporter
 import io.github.openschedule.importexport.ImportPreviewResult
+import io.github.openschedule.ui.schedule.ScheduleImageExporter
 
 /** JSON 上传/粘贴导入与双格式（标准 v1.0 / 拾光兼容）导出界面 */
 @Composable
@@ -44,6 +47,7 @@ fun JsonImportExportScreen(
     onConfirmImport: () -> Unit,
     onBuildNativeExport: () -> String?,
     onBuildShiGuangExport: () -> String?,
+    onBuildIcsExport: () -> IcsExporter.ExportResult?,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -87,6 +91,18 @@ fun JsonImportExportScreen(
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
             }.onSuccess { onShowMessage("已导出拾光课程表兼容 JSON") }
                 .onFailure { onShowMessage("导出失败：${it.message}") }
+        }
+    }
+
+    val saveIcsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/calendar")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val result = onBuildIcsExport() ?: return@rememberLauncherForActivityResult
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(result.content) }
+            }.onSuccess { onShowMessage("已导出 .ics 日历文件（含 ${result.eventCount} 节课程）") }
+                .onFailure { onShowMessage("导出 .ics 失败：${it.message}") }
         }
     }
 
@@ -184,9 +200,14 @@ fun JsonImportExportScreen(
                                 }
                             }
                             if (report.warnings.isNotEmpty() || report.conflicts.isNotEmpty()) {
+                                val warnTint = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+                                    Color(0xFFFBBF24)
+                                } else {
+                                    Color(0xFFB45309)
+                                }
                                 Text(
                                     text = "告警 ${report.warnings.size} 条 · 时间冲突 ${report.conflicts.size} 条",
-                                    color = Color(0xFFB45309),
+                                    color = warnTint,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 (report.warnings + report.conflicts).take(6).forEach { item ->
@@ -243,6 +264,44 @@ fun JsonImportExportScreen(
                 onClick = { saveShiGuangLauncher.launch("shiguang_compatible.json") }
             ) {
                 Text("导出拾光格式")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Text("导出系统日历（.ics · 支持手表/平板/日历同步）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            text = "按真实学期日期展开全部课程，自动应用已设置的放假停课与调休补课规则，并附带课前提醒闹钟。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                modifier = Modifier.weight(1f),
+                onClick = { saveIcsLauncher.launch("openschedule_calendar.ics") }
+            ) {
+                Text("保存 .ics 文件")
+            }
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val result = onBuildIcsExport()
+                    if (result == null || result.eventCount == 0) {
+                        onShowMessage("当前课表暂无可导出的课程日程")
+                    } else {
+                        ScheduleImageExporter.shareIcsFile(
+                            context = context,
+                            content = result.content,
+                            fileName = "openschedule_calendar.ics"
+                        ).onFailure {
+                            onShowMessage("调起系统分享失败：${it.message}")
+                        }
+                    }
+                }
+            ) {
+                Text("分享到日历")
             }
         }
     }

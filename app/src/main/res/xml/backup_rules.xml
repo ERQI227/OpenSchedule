@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- 严格白名单：仅备份本地课表数据库与偏好设置，WebView Cookie 与其他缓存自动排除 -->
+    <include domain="database" path="open_schedule.db" />
+    <include domain="sharedpref" path="open_schedule_prefs.xml" />
+</full-backup-content>

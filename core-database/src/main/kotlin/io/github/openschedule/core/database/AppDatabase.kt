@@ -4,9 +4,12 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import io.github.openschedule.core.database.dao.ScheduleDao
 import io.github.openschedule.core.database.entity.CourseEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
+import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
 import io.github.openschedule.core.database.entity.ScheduleEntity
 import io.github.openschedule.core.database.entity.TimeSlotEntity
 
@@ -15,10 +18,11 @@ import io.github.openschedule.core.database.entity.TimeSlotEntity
         ScheduleEntity::class,
         TimeSlotEntity::class,
         CourseEntity::class,
-        CourseSessionEntity::class
+        CourseSessionEntity::class,
+        ScheduleAdjustmentEntity::class
     ],
-    version = 1,
-    exportSchema = false
+    version = 2,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun scheduleDao(): ScheduleDao
@@ -27,13 +31,42 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
+        /** v1 -> v2 无损升级：新增节假日/调休规则表 schedule_adjustments，保留全部已有课表 */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `schedule_adjustments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `schedule_id` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `source_date` TEXT,
+                        `source_day_of_week` INTEGER,
+                        `note` TEXT NOT NULL,
+                        FOREIGN KEY(`schedule_id`) REFERENCES `schedules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_schedule_adjustments_schedule_id_date`
+                    ON `schedule_adjustments` (`schedule_id`, `date`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "open_schedule.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

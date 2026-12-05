@@ -92,12 +92,37 @@ data class CourseSession(
     }
 }
 
+/** 节假日/调休类型 */
+@Serializable
+enum class AdjustmentType {
+    /** 放假停课：当天所有课程自动隐藏/不提醒 */
+    HOLIDAY,
+    /** 调休补课：当天改上指定原日期或指定星期的课程 */
+    SWAP_DAY
+}
+
+/** 单日节假日放假或调休补课规则 */
+@Serializable
+data class ScheduleAdjustment(
+    val id: Long = 0L,
+    /** 生效日期，格式 YYYY-MM-DD */
+    val date: String,
+    val type: AdjustmentType = AdjustmentType.HOLIDAY,
+    /** 当 type == SWAP_DAY 时，被补课的原日期（YYYY-MM-DD），可精确继承原日期所属周次与单双周 */
+    val sourceDate: String? = null,
+    /** 当 sourceDate 为空时，按当前周的星期几（1 = 周一 .. 7 = 周日）补课 */
+    val sourceDayOfWeek: Int? = null,
+    /** 备注，如「国庆放假」「五一调休补周一」 */
+    val note: String = ""
+)
+
 /** 整张课表聚合快照（用于渲染、导入预览与备份导出） */
 @Serializable
 data class ScheduleBundle(
     val schedule: ScheduleConfig,
     val timeSlots: List<TimeSlot> = DefaultTimeSlots.standard12(),
-    val courses: List<Course> = emptyList()
+    val courses: List<Course> = emptyList(),
+    val adjustments: List<ScheduleAdjustment> = emptyList()
 )
 
 /** 预设高校 12 节标准作息模板 */

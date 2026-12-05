@@ -6,9 +6,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.openschedule.BuildConfig
 import io.github.openschedule.core.database.ScheduleRepository
+import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.DefaultTimeSlots
 import io.github.openschedule.core.model.ImportStrategy
+import io.github.openschedule.core.model.ScheduleAdjustment
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
 import io.github.openschedule.core.model.TimeSlot
@@ -18,6 +20,7 @@ import io.github.openschedule.data.DisplaySettings
 import io.github.openschedule.data.ReminderSettings
 import io.github.openschedule.data.StartPage
 import io.github.openschedule.data.ThemeMode
+import io.github.openschedule.importexport.IcsExporter
 import io.github.openschedule.importexport.ImportPreviewResult
 import io.github.openschedule.importexport.NativeJsonCodec
 import io.github.openschedule.importexport.ScheduleImportService
@@ -195,7 +198,7 @@ class MainViewModel(
                     val htmlUrl = obj.optString("html_url", "https://github.com/ERQI227/OpenSchedule/releases")
                     UpdateDialogInfo(
                         latestTag = tag.ifBlank { "v${BuildConfig.VERSION_NAME}" },
-                        hasUpdate = isNewerVersion(tag, BuildConfig.VERSION_NAME),
+                        hasUpdate = VersionComparator.isNewerVersion(tag, BuildConfig.VERSION_NAME),
                         notes = notes,
                         releaseUrl = htmlUrl
                     )
@@ -211,18 +214,6 @@ class MainViewModel(
                 }
             )
         }
-    }
-
-    private fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
-        val remoteParts = remoteTag.trimStart('v', 'V').substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
-        val localParts = currentVersion.trimStart('v', 'V').substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
-        val maxLen = maxOf(remoteParts.size, localParts.size)
-        for (i in 0 until maxLen) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val l = localParts.getOrElse(i) { 0 }
-            if (r != l) return r > l
-        }
-        return false
     }
 
     fun selectWeek(week: Int) {
@@ -355,6 +346,31 @@ class MainViewModel(
         } else {
             "缺少通知权限，请在上方点击「通知权限」前往开启"
         }
+    }
+
+    // ---------- 节假日与调休管理 ----------
+
+    fun saveAdjustment(adjustment: ScheduleAdjustment) {
+        val current = currentBundle.value?.schedule ?: return
+        viewModelScope.launch {
+            repository.upsertAdjustment(current.id, adjustment)
+            val label = if (adjustment.type == AdjustmentType.HOLIDAY) "放假停课" else "调休补课"
+            _toastMessage.value = "已保存 ${adjustment.date}（$label），课表/提醒/小组件已同步"
+        }
+    }
+
+    fun deleteAdjustment(adjustmentId: Long) {
+        viewModelScope.launch {
+            repository.deleteAdjustment(adjustmentId)
+            _toastMessage.value = "已删除调休规则"
+        }
+    }
+
+    /** 导出标准 .ics 系统日历文本（自动联动调休规则与课前提醒分钟数） */
+    fun buildIcsExport(): IcsExporter.ExportResult? {
+        val bundle = currentBundle.value ?: return null
+        val minutes = if (reminderSettings.value.enabled) reminderSettings.value.minutesBefore else 0
+        return IcsExporter.export(bundle = bundle, alarmMinutesBefore = minutes)
     }
 
     // ---------- 多份课表管理 ----------

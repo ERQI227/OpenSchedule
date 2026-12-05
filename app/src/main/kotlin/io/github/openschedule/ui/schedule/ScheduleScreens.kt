@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -74,11 +75,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
+import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
 import io.github.openschedule.data.DisplaySettings
 import java.time.LocalDate
@@ -94,7 +97,8 @@ fun WeekScheduleScreen(
     onSelectWeek: (Int) -> Unit,
     onSwitchSchedule: (Long) -> Unit,
     onSaveCourse: (Course) -> Unit,
-    onDeleteCourse: (Long) -> Unit
+    onDeleteCourse: (Long) -> Unit,
+    onExportLongImage: ((ScheduleBundle, Int, Boolean) -> Unit)? = null
 ) {
     var editingCourse by remember { mutableStateOf<Course?>(null) }
     var overlappingSheetItems by remember { mutableStateOf<List<OverlappingCourseItem>?>(null) }
@@ -225,16 +229,30 @@ fun WeekScheduleScreen(
                     }
                 }
 
-                // 右侧：轻量添加课程按钮（不再使用遮挡课表右下角的悬浮 FAB）
-                IconButton(
-                    onClick = { showAddDialog = true },
-                    modifier = Modifier.align(Alignment.CenterEnd)
+                // 右侧：导出高清课表长图 + 轻量添加课程按钮
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "添加课程",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (onExportLongImage != null) {
+                        val darkForExport = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                        IconButton(
+                            onClick = { onExportLongImage(bundle, displayWeek, darkForExport) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = "导出课表长图",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    IconButton(onClick = { showAddDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "添加课程",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -322,6 +340,7 @@ fun WeekScheduleScreen(
                             val date = weekStartDate.plusDays(offsetDays)
                             val dateLabel = "${date.monthValue.toString().padStart(2, '0')}-${date.dayOfMonth.toString().padStart(2, '0')}"
                             val isToday = date == LocalDate.now()
+                            val resolvedDay = ScheduleDateResolver.resolveDay(bundle, date)
                             Column(
                                 modifier = Modifier.weight(1f),
                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -337,6 +356,34 @@ fun WeekScheduleScreen(
                                     fontSize = 10.sp,
                                     color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                resolvedDay.badgeLabel?.let { badge ->
+                                    val isHoliday = resolvedDay.isHoliday
+                                    val badgeBg = if (isHoliday) {
+                                        if (isDark) Color(0xFF450A0A) else Color(0xFFFEE2E2)
+                                    } else {
+                                        if (isDark) Color(0xFF172554) else Color(0xFFDBEAFE)
+                                    }
+                                    val badgeFg = if (isHoliday) {
+                                        if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+                                    } else {
+                                        if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(badgeBg)
+                                            .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                    ) {
+                                        Text(
+                                            text = badge,
+                                            fontSize = 8.5.sp,
+                                            lineHeight = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeFg
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -380,11 +427,36 @@ fun WeekScheduleScreen(
                                 }
                             }
 
-                            // 星期课程列
+                            // 星期课程列（自动联动放假停课与调休补课规则）
                             visibleDays.forEach { day ->
-                                val dayActiveItems = activeEntries.filter { it.second.dayOfWeek == day }
-                                val dayInactiveItems = nonCurrentWeekEntries.filter { it.second.dayOfWeek == day }
-                                val dayAllFutureItems = futureNonCurrentWeekEntries.filter { it.second.dayOfWeek == day }
+                                val offsetDays = if (bundle.schedule.weekStartDay == 7 && day == 7) -1L else (day - 1).toLong()
+                                val columnDate = weekStartDate.plusDays(offsetDays)
+                                val resolvedDay = ScheduleDateResolver.resolveDay(bundle, columnDate)
+                                val dayActiveItems = when {
+                                    resolvedDay.isHoliday -> emptyList()
+                                    resolvedDay.adjustment?.type == AdjustmentType.SWAP_DAY -> {
+                                        bundle.courses.flatMap { course ->
+                                            course.sessions
+                                                .filter { s ->
+                                                    !s.isCustomTime &&
+                                                        s.dayOfWeek == resolvedDay.effectiveDayOfWeek &&
+                                                        s.isActiveInWeek(resolvedDay.effectiveWeek)
+                                                }
+                                                .map { session -> course to session }
+                                        }
+                                    }
+                                    else -> activeEntries.filter { it.second.dayOfWeek == day }
+                                }
+                                val dayInactiveItems = if (resolvedDay.adjustment != null) {
+                                    emptyList()
+                                } else {
+                                    nonCurrentWeekEntries.filter { it.second.dayOfWeek == day }
+                                }
+                                val dayAllFutureItems = if (resolvedDay.adjustment != null) {
+                                    emptyList()
+                                } else {
+                                    futureNonCurrentWeekEntries.filter { it.second.dayOfWeek == day }
+                                }
 
                                 fun collectOverlapping(startN: Int, endN: Int): List<OverlappingCourseItem> {
                                     val actives = dayActiveItems
@@ -910,58 +982,91 @@ private fun formatCompactWeeks(weeks: List<Int>): String {
     return ranges.joinToString(",")
 }
 
-/** 今日课表视图 */
+/** 今日课表视图（完整联动放假停课与调休补课） */
 @Composable
 fun TodayScheduleScreen(
     bundle: ScheduleBundle?,
     selectedWeek: Int
 ) {
-    val todayDayOfWeek = LocalDate.now().dayOfWeek.value // 1..7
-    val todayItems = remember(bundle, selectedWeek, todayDayOfWeek) {
-        bundle?.courses.orEmpty().flatMap { course ->
-            course.sessions
-                .filter { it.dayOfWeek == todayDayOfWeek && it.isActiveInWeek(selectedWeek) }
-                .map { session -> course to session }
-        }.sortedBy { (_, s) -> s.startNode ?: 99 }
+    val today = LocalDate.now()
+    val todayDayOfWeek = today.dayOfWeek.value
+    val resolvedDay = remember(bundle, today) {
+        bundle?.let { ScheduleDateResolver.resolveDay(it, today) }
     }
+    val todayItems = remember(bundle, today) {
+        bundle?.let { ScheduleDateResolver.activeSessionsForDate(it, today) }.orEmpty()
+    }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
     ) {
+        val currentWeek = resolvedDay?.effectiveWeek ?: selectedWeek
         Text(
-            text = "今日课表 · 第 $selectedWeek 周 ${WeekUtils.dayOfWeekName(todayDayOfWeek)}",
+            text = "今日课表 · 第 $currentWeek 周 ${WeekUtils.dayOfWeekName(todayDayOfWeek)}",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold
         )
+        resolvedDay?.detailLabel?.let { detail ->
+            Spacer(modifier = Modifier.height(8.dp))
+            val isHoliday = resolvedDay.isHoliday
+            val bannerBg = if (isHoliday) {
+                if (isDark) Color(0xFF450A0A) else Color(0xFFFEE2E2)
+            } else {
+                if (isDark) Color(0xFF172554) else Color(0xFFDBEAFE)
+            }
+            val bannerFg = if (isHoliday) {
+                if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+            } else {
+                if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = bannerBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = bannerFg,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(12.dp))
         if (todayItems.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("今天没有安排课程，好好休息或自主学习吧", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val emptyText = if (resolvedDay?.isHoliday == true) {
+                    "今日放假停课，好好休息吧"
+                } else {
+                    "今天没有安排课程，好好休息或自主学习吧"
+                }
+                Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(todayItems) { (course, session) ->
+                items(todayItems) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(
-                                text = course.name,
+                                text = item.course.name,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            val teacher = session.teacherOverride.ifBlank { course.teacher }
                             Text(
-                                text = "${session.timeLabel()} · ${session.location.ifBlank { "未设地点" }}" +
-                                    if (teacher.isNotBlank()) " · $teacher" else "",
+                                text = "${item.session.timeLabel()}（${item.startTimeStr}-${item.endTimeStr}）· ${item.location.ifBlank { "未设地点" }}" +
+                                    if (item.teacher.isNotBlank()) " · ${item.teacher}" else "",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                text = WeekUtils.formatWeeks(session.weeks),
+                                text = WeekUtils.formatWeeks(item.session.weeks),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -33,8 +35,13 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import io.github.openschedule.OpenScheduleApplication
+import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.ocr.web.WebTimetableParser
 
 /**
@@ -67,14 +74,97 @@ class WebScheduleImportActivity : ComponentActivity() {
     private lateinit var errorBanner: TextView
     private lateinit var extractBtn: Button
     private var isDesktopMode: Boolean = false
+    private var isDarkMode: Boolean = false
+
+    private data class BrowserPalette(
+        val rootBg: Int,
+        val barBg: Int,
+        val inputBg: Int,
+        val stroke: Int,
+        val textPrimary: Int,
+        val textSecondary: Int,
+        val hintText: Int,
+        val primaryBg: Int,
+        val primaryText: Int,
+        val errorBg: Int,
+        val errorText: Int
+    )
+
+    private lateinit var palette: BrowserPalette
+
+    private fun resolveDarkTheme(): Boolean {
+        val mode = (application as? OpenScheduleApplication)?.appPreferences?.themeMode?.value
+            ?: ThemeMode.FOLLOW_SYSTEM
+        return when (mode) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.FOLLOW_SYSTEM -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+
+    private fun buildPalette(dark: Boolean): BrowserPalette = if (dark) {
+        BrowserPalette(
+            rootBg = Color.parseColor("#0F172A"),
+            barBg = Color.parseColor("#1E293B"),
+            inputBg = Color.parseColor("#0F172A"),
+            stroke = Color.parseColor("#334155"),
+            textPrimary = Color.parseColor("#F8FAFC"),
+            textSecondary = Color.parseColor("#CBD5E1"),
+            hintText = Color.parseColor("#64748B"),
+            primaryBg = Color.parseColor("#3B82F6"),
+            primaryText = Color.WHITE,
+            errorBg = Color.parseColor("#450A0A"),
+            errorText = Color.parseColor("#FCA5A5")
+        )
+    } else {
+        BrowserPalette(
+            rootBg = Color.WHITE,
+            barBg = Color.parseColor("#F5F7FA"),
+            inputBg = Color.WHITE,
+            stroke = Color.parseColor("#CBD5E1"),
+            textPrimary = Color.parseColor("#1F2937"),
+            textSecondary = Color.parseColor("#374151"),
+            hintText = Color.parseColor("#9CA3AF"),
+            primaryBg = Color.parseColor("#1D4ED8"),
+            primaryText = Color.WHITE,
+            errorBg = Color.parseColor("#FEE2E2"),
+            errorText = Color.parseColor("#991B1B")
+        )
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        isDarkMode = resolveDarkTheme()
+        palette = buildPalette(isDarkMode)
+        enableEdgeToEdge(
+            statusBarStyle = if (isDarkMode) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            },
+            navigationBarStyle = if (isDarkMode) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            }
+        )
         super.onCreate(savedInstanceState)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (this@WebScheduleImportActivity::webView.isInitialized && webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(palette.rootBg)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
@@ -93,7 +183,7 @@ class WebScheduleImportActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(4))
-            setBackgroundColor(Color.parseColor("#F5F7FA"))
+            setBackgroundColor(palette.barBg)
         }
 
         val closeBtn = createCompactActionButton("返回") { finish() }
@@ -102,14 +192,14 @@ class WebScheduleImportActivity : ComponentActivity() {
             hint = "输入教务网址（如 jwxt.xxx.edu.cn）"
             setSingleLine(true)
             textSize = 14f
-            setTextColor(Color.parseColor("#1F2937"))
-            setHintTextColor(Color.parseColor("#9CA3AF"))
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.hintText)
             imeOptions = EditorInfo.IME_ACTION_GO
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(palette.inputBg)
                 cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                setStroke(dp(1), palette.stroke)
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(6)
@@ -139,7 +229,7 @@ class WebScheduleImportActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(2), dp(8), dp(6))
-            setBackgroundColor(Color.parseColor("#F5F7FA"))
+            setBackgroundColor(palette.barBg)
         }
         val backBtn = createCompactActionButton("← 后退") {
             if (webView.canGoBack()) webView.goBack()
@@ -153,7 +243,8 @@ class WebScheduleImportActivity : ComponentActivity() {
         val desktopCheck = CheckBox(this).apply {
             text = "桌面版"
             textSize = 13f
-            setTextColor(Color.parseColor("#374151"))
+            setTextColor(palette.textSecondary)
+            buttonTintList = ColorStateList.valueOf(palette.primaryBg)
             isChecked = isDesktopMode
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -174,6 +265,7 @@ class WebScheduleImportActivity : ComponentActivity() {
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(palette.primaryBg)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3))
         }
         root.addView(progressBar)
@@ -181,8 +273,8 @@ class WebScheduleImportActivity : ComponentActivity() {
         // 4. 错误提示条
         errorBanner = TextView(this).apply {
             visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#FEE2E2"))
-            setTextColor(Color.parseColor("#991B1B"))
+            setBackgroundColor(palette.errorBg)
+            setTextColor(palette.errorText)
             textSize = 12f
             setPadding(dp(12), dp(6), dp(12), dp(6))
             layoutParams = LinearLayout.LayoutParams(
@@ -341,15 +433,15 @@ class WebScheduleImportActivity : ComponentActivity() {
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(12), dp(8), dp(12), dp(10))
-            setBackgroundColor(Color.parseColor("#F5F7FA"))
+            setBackgroundColor(palette.barBg)
         }
         extractBtn = Button(this).apply {
             text = "一键提取当前页课表"
             textSize = 15f
-            setTextColor(Color.WHITE)
+            setTextColor(palette.primaryText)
             isAllCaps = false
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1D4ED8"))
+                setColor(palette.primaryBg)
                 cornerRadius = dp(12).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -419,14 +511,14 @@ class WebScheduleImportActivity : ComponentActivity() {
             text = label
             textSize = 13f
             isAllCaps = false
-            setTextColor(Color.parseColor("#1F2937"))
+            setTextColor(palette.textPrimary)
             setPadding(dp(10), 0, dp(10), 0)
             minWidth = 0
             minimumWidth = 0
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(palette.inputBg)
                 cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                setStroke(dp(1), palette.stroke)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -440,12 +532,12 @@ class WebScheduleImportActivity : ComponentActivity() {
             text = label
             textSize = 13f
             isAllCaps = false
-            setTextColor(Color.WHITE)
+            setTextColor(palette.primaryText)
             setPadding(dp(14), 0, dp(14), 0)
             minWidth = 0
             minimumWidth = 0
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1D4ED8"))
+                setColor(palette.primaryBg)
                 cornerRadius = dp(10).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -457,15 +549,6 @@ class WebScheduleImportActivity : ComponentActivity() {
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (this::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            super.onBackPressed()
-        }
-    }
 
     override fun onDestroy() {
         if (this::webView.isInitialized) {

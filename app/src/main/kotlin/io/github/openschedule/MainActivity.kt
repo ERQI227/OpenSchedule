@@ -13,35 +13,53 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.ui.MainViewModel
 import io.github.openschedule.ui.mine.ImportExportTab
 import io.github.openschedule.ui.mine.MineSubPage
 import io.github.openschedule.ui.mine.MineTabRoot
+import io.github.openschedule.ui.schedule.ScheduleImageExporter
 import io.github.openschedule.ui.schedule.TodayScheduleScreen
 import io.github.openschedule.ui.schedule.WeekScheduleScreen
 import io.github.openschedule.ui.theme.OpenScheduleTheme
@@ -121,33 +139,52 @@ class MainActivity : ComponentActivity() {
         }
         val mime = intent.type.orEmpty()
         if (uri != null && mime.startsWith("image/")) {
-            val bitmap = runCatching {
-                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-            }.getOrNull()
-            if (bitmap != null) {
-                pendingRoute = IncomingRouteRequest(
-                    id = System.nanoTime(),
-                    tabIndex = 2,
-                    mineSubPage = MineSubPage.IMPORT_EXPORT,
-                    importExportTab = ImportExportTab.OCR
-                )
-                viewModel.runOcrOnBitmap(bitmap)
+            lifecycleScope.launch {
+                val bitmap = withContext(Dispatchers.IO) { decodeSampledBitmap(uri, maxSide = 2400) }
+                if (bitmap != null) {
+                    pendingRoute = IncomingRouteRequest(
+                        id = System.nanoTime(),
+                        tabIndex = 2,
+                        mineSubPage = MineSubPage.IMPORT_EXPORT,
+                        importExportTab = ImportExportTab.OCR
+                    )
+                    viewModel.runOcrOnBitmap(bitmap)
+                }
             }
         } else if (uri != null && (mime.contains("json") || mime.startsWith("text/"))) {
-            val text = runCatching {
-                contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.getOrNull()
-            if (!text.isNullOrBlank()) {
-                pendingRoute = IncomingRouteRequest(
-                    id = System.nanoTime(),
-                    tabIndex = 2,
-                    mineSubPage = MineSubPage.IMPORT_EXPORT,
-                    importExportTab = ImportExportTab.JSON
-                )
-                viewModel.parseJsonForPreview(text)
+            lifecycleScope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (!text.isNullOrBlank()) {
+                    pendingRoute = IncomingRouteRequest(
+                        id = System.nanoTime(),
+                        tabIndex = 2,
+                        mineSubPage = MineSubPage.IMPORT_EXPORT,
+                        importExportTab = ImportExportTab.JSON
+                    )
+                    viewModel.parseJsonForPreview(text)
+                }
             }
         }
     }
+
+    /** 异步安全降采样解码外部分享图片，防止超大原图导致主线程卡顿或 OOM */
+    private fun decodeSampledBitmap(uri: Uri, maxSide: Int): android.graphics.Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val rawMax = maxOf(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        if (rawMax > maxSide) {
+            while (rawMax / (sampleSize * 2) >= maxSide) {
+                sampleSize *= 2
+            }
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+    }.getOrNull()
 }
 
 @Composable
@@ -165,6 +202,10 @@ private fun OpenScheduleRoot(
     var mineSubPage by rememberSaveable { mutableStateOf(MineSubPage.HOME) }
     var importExportTab by rememberSaveable { mutableStateOf(ImportExportTab.OCR) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var exportImageRequest by remember { mutableStateOf<Triple<ScheduleBundle, Int, Boolean>?>(null) }
+    var isExportingImage by remember { mutableStateOf(false) }
 
     val allSchedules by viewModel.allSchedules.collectAsStateWithLifecycle()
     val currentBundle by viewModel.currentBundle.collectAsStateWithLifecycle()
@@ -240,7 +281,10 @@ private fun OpenScheduleRoot(
                     onSelectWeek = viewModel::selectWeek,
                     onSwitchSchedule = viewModel::switchSchedule,
                     onSaveCourse = viewModel::saveCourse,
-                    onDeleteCourse = viewModel::deleteCourse
+                    onDeleteCourse = viewModel::deleteCourse,
+                    onExportLongImage = { b, week, dark ->
+                        exportImageRequest = Triple(b, week, dark)
+                    }
                 )
 
                 2 -> MineTabRoot(
@@ -276,6 +320,8 @@ private fun OpenScheduleRoot(
                     onUpdateReminderSettings = viewModel::updateReminderSettings,
                     onRefreshReminders = viewModel::refreshReminders,
                     onSendTestReminder = viewModel::sendTestReminder,
+                    onSaveAdjustment = viewModel::saveAdjustment,
+                    onDeleteAdjustment = viewModel::deleteAdjustment,
                     onSwitchSchedule = viewModel::switchSchedule,
                     onCreateSchedule = viewModel::createSchedule,
                     onRenameSchedule = viewModel::renameSchedule,
@@ -288,6 +334,7 @@ private fun OpenScheduleRoot(
                     onConfirmJsonImport = viewModel::confirmJsonImport,
                     onBuildNativeExport = viewModel::buildNativeExportJson,
                     onBuildShiGuangExport = viewModel::buildShiGuangExportJson,
+                    onBuildIcsExport = viewModel::buildIcsExport,
                     onShowMessage = viewModel::showToast,
                     onRunOcr = viewModel::runOcrOnBitmap,
                     onImportFromWebDom = viewModel::importFromWebDomJson,
@@ -302,5 +349,115 @@ private fun OpenScheduleRoot(
                 )
             }
         }
+    }
+
+    // 导出高清课表长图弹窗（支持浅色 / 深色风格，保存到相册或调起系统分享）
+    exportImageRequest?.let { (targetBundle, targetWeek, initialDark) ->
+        var useDarkStyle by remember(targetBundle.schedule.id, targetWeek, initialDark) {
+            mutableStateOf(initialDark)
+        }
+        val fileBaseName = "OpenSchedule_${targetBundle.schedule.name}_W$targetWeek"
+            .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+
+        AlertDialog(
+            onDismissRequest = { if (!isExportingImage) exportImageRequest = null },
+            title = { Text("导出第 $targetWeek 周高清课表长图") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("将当前周课表（含本周调休标记与作息时间）离线渲染为 1440px 高清长图，适合设为锁屏壁纸或分享给同学。")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !useDarkStyle,
+                            onClick = { useDarkStyle = false },
+                            label = { Text("浅色清爽风格") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = useDarkStyle,
+                            onClick = { useDarkStyle = true },
+                            label = { Text("深色护眼风格") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            enabled = !isExportingImage,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                isExportingImage = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.Default) {
+                                        val bmp = ScheduleImageExporter.renderWeekBitmap(
+                                            bundle = targetBundle,
+                                            week = targetWeek,
+                                            showWeekend = displaySettings.showWeekend,
+                                            darkMode = useDarkStyle
+                                        )
+                                        try {
+                                            ScheduleImageExporter.saveToGallery(context, bmp, "$fileBaseName.png")
+                                        } finally {
+                                            bmp.recycle()
+                                        }
+                                    }
+                                    isExportingImage = false
+                                    exportImageRequest = null
+                                    res.onSuccess { path ->
+                                        viewModel.showToast("已保存到 $path")
+                                    }.onFailure { err ->
+                                        viewModel.showToast("保存课表图片失败：${err.message}")
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(if (isExportingImage) "生成中..." else "保存到相册")
+                        }
+                        OutlinedButton(
+                            enabled = !isExportingImage,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                isExportingImage = true
+                                scope.launch {
+                                    val res = withContext(Dispatchers.Default) {
+                                        val bmp = ScheduleImageExporter.renderWeekBitmap(
+                                            bundle = targetBundle,
+                                            week = targetWeek,
+                                            showWeekend = displaySettings.showWeekend,
+                                            darkMode = useDarkStyle
+                                        )
+                                        try {
+                                            ScheduleImageExporter.shareImage(context, bmp, "$fileBaseName.png")
+                                        } finally {
+                                            bmp.recycle()
+                                        }
+                                    }
+                                    isExportingImage = false
+                                    exportImageRequest = null
+                                    res.onFailure { err ->
+                                        viewModel.showToast("分享课表图片失败：${err.message}")
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("分享图片")
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    enabled = !isExportingImage,
+                    onClick = { exportImageRequest = null }
+                ) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }

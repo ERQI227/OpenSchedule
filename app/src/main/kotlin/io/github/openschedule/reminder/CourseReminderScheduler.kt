@@ -5,10 +5,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.ScheduleBundle
+import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
 import io.github.openschedule.data.ReminderAlertStyle
 import io.github.openschedule.data.ReminderSettings
+import io.github.openschedule.widget.ScheduleWidgetData
+import io.github.openschedule.widget.ScheduleWidgetUpdater
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -78,10 +82,13 @@ class CourseReminderScheduler(private val context: Context) {
         }
     }
 
-    /** 按最新课表与提醒配置重排未来 7 天内的全部本地提醒，返回已安排的提醒数量 */
+    /** 按最新课表与提醒配置重排未来 7 天内的全部本地提醒，并同步维护小组件课间刷新点，返回已安排的提醒数量 */
     fun reschedule(bundle: ScheduleBundle?, settings: ReminderSettings): Int {
         cancelAll()
         if (bundle == null) return 0
+        // 即使提醒总开关关闭，只要桌面放置了小组件也维持一次课间/零点静默刷新闹钟
+        scheduleNextWidgetRefresh(bundle)
+
         val anyEnabled = settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled
         if (!anyEnabled) return 0
 
@@ -100,7 +107,60 @@ class CourseReminderScheduler(private val context: Context) {
         return sorted.size
     }
 
+    /** 安排下一次桌面小组件课间切换 / 跨零点静默刷新（仅在桌面存在小组件时生效，绝不弹通知） */
+    fun scheduleNextWidgetRefresh(bundle: ScheduleBundle?) {
+        cancelWidgetRefresh()
+        if (bundle == null || !ScheduleWidgetUpdater.hasActiveWidgets(context)) return
+
+        val now = LocalDateTime.now()
+        val today = now.toLocalDate()
+        val zone = ZoneId.systemDefault()
+        val todayCourses = ScheduleWidgetData.collectCoursesForDate(
+            bundle = bundle,
+            targetDate = today,
+            nowDate = today,
+            nowTime = now.toLocalTime()
+        )
+        val candidates = mutableListOf<LocalDateTime>()
+        for (item in todayCourses) {
+            val startAt = LocalDateTime.of(today, item.startTime).plusSeconds(5)
+            val endAt = LocalDateTime.of(today, item.endTime).plusSeconds(5)
+            if (startAt.isAfter(now)) candidates += startAt
+            if (endAt.isAfter(now)) candidates += endAt
+        }
+        // 保底加入次日 00:01 跨天刷新点
+        candidates += LocalDateTime.of(today.plusDays(1), LocalTime.of(0, 1))
+
+        val nextAt = candidates.minOrNull() ?: return
+        val triggerMillis = nextAt.atZone(zone).toInstant().toEpochMilli()
+        val intent = Intent(context, CourseReminderReceiver::class.java).apply {
+            putExtra(CourseReminderReceiver.EXTRA_WIDGET_REFRESH_ONLY, true)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            WIDGET_REFRESH_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleExactOrInexact(triggerMillis, pi)
+    }
+
+    fun cancelWidgetRefresh() {
+        val intent = Intent(context, CourseReminderReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(
+            context,
+            WIDGET_REFRESH_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager.cancel(pi)
+            pi.cancel()
+        }
+    }
+
     fun cancelAll() {
+        cancelWidgetRefresh()
         for (index in 0 until MAX_SCHEDULED_ALARMS) {
             val requestCode = BASE_REQUEST_CODE + index
             val intent = Intent(context, CourseReminderReceiver::class.java)
@@ -154,37 +214,29 @@ class CourseReminderScheduler(private val context: Context) {
         )
 
         fun collectSessionsForDate(targetDate: LocalDate): List<DaySessionInfo> {
+            val resolvedDay = ScheduleDateResolver.resolveDay(bundle, targetDate)
+            // 放假停课日直接跳过提醒
+            if (resolvedDay.isHoliday) return emptyList()
             val dayOfWeek = targetDate.dayOfWeek.value
-            if (settings.skipWeekend && (dayOfWeek == 6 || dayOfWeek == 7)) return emptyList()
-            val weekIndex = WeekUtils.currentWeekIndex(
-                startDateStr = bundle.schedule.startDate,
-                today = targetDate,
-                totalWeeks = bundle.schedule.totalWeeks
+            val isSwapWorkday = resolvedDay.adjustment?.type == AdjustmentType.SWAP_DAY
+            // 勾选「跳过周末」时跳过普通周末，但周末调休补课仍正常提醒防忘课
+            if (settings.skipWeekend && !isSwapWorkday && (dayOfWeek == 6 || dayOfWeek == 7)) return emptyList()
+
+            val items = ScheduleDateResolver.activeSessionsForDate(
+                bundle = bundle,
+                date = targetDate,
+                respectCurrentWeek = settings.onlyCurrentWeek
             )
-            val list = mutableListOf<DaySessionInfo>()
-            for (course in bundle.courses) {
-                for (session in course.sessions) {
-                    if (session.dayOfWeek != dayOfWeek) continue
-                    if (settings.onlyCurrentWeek && !session.isActiveInWeek(weekIndex)) continue
-
-                    val startTimeStr = if (session.isCustomTime) {
-                        session.customStartTime
-                    } else {
-                        slotByNode[session.startNode ?: 1]?.startTime
-                    } ?: continue
-                    val startTime = runCatching { LocalTime.parse(startTimeStr) }.getOrNull() ?: continue
-
-                    list += DaySessionInfo(
-                        courseName = course.name,
-                        timeLabel = session.timeLabel(),
-                        startTimeStr = startTimeStr,
-                        startTime = startTime,
-                        location = session.location.ifBlank { "地点未填写" },
-                        teacher = session.teacherOverride.ifBlank { course.teacher }
-                    )
-                }
+            return items.map { item ->
+                DaySessionInfo(
+                    courseName = item.course.name,
+                    timeLabel = item.session.timeLabel(),
+                    startTimeStr = item.startTimeStr,
+                    startTime = item.startTime,
+                    location = item.location.ifBlank { "地点未填写" },
+                    teacher = item.teacher
+                )
             }
-            return list.sortedBy { it.startTime }
         }
 
         val morningTime = runCatching { LocalTime.parse(settings.morningSummaryTime) }.getOrDefault(LocalTime.of(7, 30))
@@ -298,5 +350,6 @@ class CourseReminderScheduler(private val context: Context) {
         private const val BASE_REQUEST_CODE = 50000
         private const val MAX_SCHEDULED_ALARMS = 56
         private const val TEST_NOTIFICATION_ID = 49999
+        private const val WIDGET_REFRESH_REQUEST_CODE = 50999
     }
 }
