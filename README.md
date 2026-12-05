@@ -128,3 +128,14 @@
 - **项目开源地址**：https://github.com/ERQI227/OpenSchedule
 - 如遇问题或有功能建议，欢迎在 GitHub 仓库的 **Issues** 页面反馈。
 
+---
+
+## 开发者说明（模块结构与编译）
+
+- `:core-model` — 纯 Kotlin 领域模型（课程/排课 1 对 N、显式周次数组、自定义起止时间 `isCustomTime`）与 L1~L4 分级校验器
+- `:core-database` — Room 本地离线 SQLite 存储（`schedules` / `time_slots` / `courses` / `course_sessions`）与事务导入仓库
+- `:feature-import-export` — 自动格式探测器、简时标准 JSON v1.0 编解码、拾光课程表（`CourseJsonModel[]` / `TimeSlotJsonModel[]`）双向无损适配
+- `:feature-ocr` — `ScheduleOcrProvider` 可插拔引擎接口（默认端侧离线 + 预留 `RemoteApiOcrProviderSkeleton` BYOK 接口）、纯离线二维表格结构还原算法与周次语义解析器
+- `:app` — Jetpack Compose (Material 3) 界面与本地 7 天滚动提醒调度
+
+使用 Android Studio 打开本目录并 Sync 后即可编译运行；另请参阅 [USER_GUIDE.md](./USER_GUIDE.md)。
