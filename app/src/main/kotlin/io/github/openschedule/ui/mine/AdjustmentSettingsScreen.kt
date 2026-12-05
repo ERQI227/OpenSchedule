@@ -274,8 +274,15 @@ private fun AddAdjustmentDialog(
         listOf("国庆调休", "五一调休", "中秋调休", "补课安排")
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val holidayBg = if (isDark) Color(0xFF450A0A) else Color(0xFFFEE2E2)
+    val holidayFg = if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+    val swapBg = if (isDark) Color(0xFF172554) else Color(0xFFDBEAFE)
+    val swapFg = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
         title = { Text("添加放假 / 调休规则", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(
@@ -284,24 +291,78 @@ private fun AddAdjustmentDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 高辨识度语义分段切换（放假停课=暖红强调，调休补课=海蓝强调）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    FilterChip(
-                        selected = type == AdjustmentType.HOLIDAY,
+                    val isHolidaySelected = type == AdjustmentType.HOLIDAY
+                    Surface(
                         onClick = { type = AdjustmentType.HOLIDAY },
-                        leadingIcon = { Icon(Icons.Default.EventBusy, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("放假停课") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = type == AdjustmentType.SWAP_DAY,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isHolidaySelected) holidayBg else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            width = if (isHolidaySelected) 1.5.dp else 1.dp,
+                            color = if (isHolidaySelected) holidayFg.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 11.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EventBusy,
+                                contentDescription = null,
+                                tint = if (isHolidaySelected) holidayFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "放假停课",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isHolidaySelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isHolidaySelected) holidayFg else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    val isSwapSelected = type == AdjustmentType.SWAP_DAY
+                    Surface(
                         onClick = { type = AdjustmentType.SWAP_DAY },
-                        leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("调休补课") },
-                        modifier = Modifier.weight(1f)
-                    )
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSwapSelected) swapBg else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            width = if (isSwapSelected) 1.5.dp else 1.dp,
+                            color = if (isSwapSelected) swapFg.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 11.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = null,
+                                tint = if (isSwapSelected) swapFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "调休补课",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSwapSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSwapSelected) swapFg else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
 
                 AdjustmentDatePickerRow(
@@ -315,16 +376,41 @@ private fun AddAdjustmentDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilterChip(
-                            selected = useSourceDate,
-                            onClick = { useSourceDate = true },
-                            label = { Text("按原日期（含单双周）") }
-                        )
-                        FilterChip(
-                            selected = !useSourceDate,
-                            onClick = { useSourceDate = false },
-                            label = { Text("按本周星期几") }
-                        )
+                        listOf(true to "按原日期（含单双周）", false to "按本周星期几").forEach { (opt, label) ->
+                            val selected = useSourceDate == opt
+                            Surface(
+                                onClick = { useSourceDate = opt },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                border = if (selected) null else BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (useSourceDate) {
@@ -336,14 +422,35 @@ private fun AddAdjustmentDialog(
                     } else {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             (1..7).forEach { dow ->
-                                FilterChip(
-                                    selected = sourceDayOfWeek == dow,
+                                val selected = sourceDayOfWeek == dow
+                                Surface(
                                     onClick = { sourceDayOfWeek = dow },
-                                    label = { Text(WeekUtils.dayOfWeekName(dow)) }
-                                )
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    border = if (selected) null else BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                    )
+                                ) {
+                                    Text(
+                                        text = WeekUtils.dayOfWeekName(dow),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -360,19 +467,34 @@ private fun AddAdjustmentDialog(
                 )
 
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     quickNotes.forEach { preset ->
+                        val isPresetActive = note == preset
                         Surface(
+                            onClick = { note = preset },
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.clickable { note = preset }
+                            color = if (isPresetActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            border = if (isPresetActive) null else BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            )
                         ) {
                             Text(
                                 text = preset,
                                 style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                fontWeight = if (isPresetActive) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isPresetActive) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                     }
