@@ -38,7 +38,7 @@ object ScheduleTableReconstructor {
     )
 
     private val explicitNodeRegex = Regex("""[\(\[（]?\s*第?\s*(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*节\s*[\)\]）]?""")
-    private val locationHintRegex = Regex("""(@\S+|[A-Za-z]?\d{1,2}[-#]?\d{2,4}|\S*(?:楼|教|室|厅|馆|操场|机房|实验|礼堂|阶梯)\S*)""")
+    private val locationHintRegex = Regex("""(@[^\s@]+|[A-Za-z]?\d{1,2}[-#]?\d{2,4}|[^\s@]*(?:楼|教|室|厅|馆|操场|机房|实验|礼堂|阶梯)[^\s@]*)""")
     private val teacherSuffixRegex = Regex("""([\u4e00-\u9fa5]{2,4})(?:老师|教师|教授|副教授|讲师)""")
 
     data class ReconstructionResult(
@@ -299,7 +299,7 @@ object ScheduleTableReconstructor {
             if (s != null && e != null && s in 1..config.maxNodesPerDay && e in s..config.maxNodesPerDay) {
                 startNode = s
                 endNode = e
-                working = working.removeRange(nodeMatch.range).trim()
+                working = working.replaceRange(nodeMatch.range, " ").trim()
             }
         }
 
@@ -308,7 +308,7 @@ object ScheduleTableReconstructor {
         val teacherMatch = teacherSuffixRegex.find(working)
         if (teacherMatch != null) {
             teacher = teacherMatch.groupValues[1].trim()
-            working = working.removeRange(teacherMatch.range).trim()
+            working = working.replaceRange(teacherMatch.range, " ").trim()
         }
 
         // 4. 提取教室/地点
@@ -316,7 +316,7 @@ object ScheduleTableReconstructor {
         val locMatch = locationHintRegex.find(working)
         if (locMatch != null) {
             location = locMatch.value.trim().removePrefix("@")
-            working = working.removeRange(locMatch.range).trim()
+            working = working.replaceRange(locMatch.range, " ").trim()
         }
 
         // 5. 剩余词元切分：首段作为课程名，若还有 2-4 字中文人名且 teacher 为空则归为教师

@@ -36,7 +36,7 @@ object WeekExpressionParser {
 
             val expanded = expandNumberExpression(numExpr, parityExpr, maxWeek)
             if (expanded.isNotEmpty()) {
-                val remaining = text.removeRange(match.range).trim()
+                val remaining = text.replaceRange(match.range, " ").trim()
                 results += WeekParseResult(
                     weeks = expanded,
                     matchedText = full,
