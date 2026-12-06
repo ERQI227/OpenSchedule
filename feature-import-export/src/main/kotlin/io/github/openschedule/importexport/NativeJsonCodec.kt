@@ -1,9 +1,13 @@
 package io.github.openschedule.importexport
 
+import io.github.openschedule.core.model.AdjustmentType
+import io.github.openschedule.core.model.CampusItem
+import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
 import io.github.openschedule.core.model.DefaultTimeSlots
+import io.github.openschedule.core.model.ScheduleAdjustment
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
 import io.github.openschedule.core.model.SessionSource
@@ -14,17 +18,19 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.OffsetDateTime
 
-/** 本应用标准 JSON v1.0 文档结构 */
+/** 本应用标准 JSON v1.1 文档结构（含课表、作息、调休与待办通知，向后兼容 v1.0） */
 @Serializable
 data class NativeScheduleDocument(
     val schemaVersion: String = CURRENT_SCHEMA_VERSION,
     val exportedAt: String = OffsetDateTime.now().toString(),
     val schedule: NativeScheduleMeta,
     val timeSlots: List<NativeTimeSlot> = emptyList(),
-    val courses: List<NativeCourse> = emptyList()
+    val courses: List<NativeCourse> = emptyList(),
+    val adjustments: List<NativeAdjustment> = emptyList(),
+    val campusItems: List<NativeCampusItem> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = "1.0"
+        const val CURRENT_SCHEMA_VERSION = "1.1"
         const val SUPPORTED_MAJOR_VERSION = 1
     }
 }
@@ -69,6 +75,30 @@ data class NativeSession(
     val teacher: String = ""
 )
 
+@Serializable
+data class NativeAdjustment(
+    val date: String,
+    val type: String = AdjustmentType.HOLIDAY.name,
+    val sourceDate: String? = null,
+    val sourceDayOfWeek: Int? = null,
+    val note: String = ""
+)
+
+@Serializable
+data class NativeCampusItem(
+    val category: String = CampusItemCategory.TODO.name,
+    val courseName: String = "",
+    val color: String = "#FFCC99",
+    val title: String,
+    val content: String = "",
+    val dueAtMillis: Long? = null,
+    val remindBeforeMinutes: Int = 0,
+    val isCompleted: Boolean = false,
+    val completedAtMillis: Long? = null,
+    val sourceText: String = "",
+    val createdAtMillis: Long = 0L
+)
+
 /** 本应用标准 JSON 编解码器（支持次版本未知字段忽略与主版本门禁） */
 object NativeJsonCodec {
     private val prettyJson = Json {
@@ -77,7 +107,10 @@ object NativeJsonCodec {
         ignoreUnknownKeys = true
     }
 
-    fun encode(bundle: ScheduleBundle): String {
+    fun encode(
+        bundle: ScheduleBundle,
+        campusItems: List<CampusItem> = bundle.campusItems
+    ): String {
         val doc = NativeScheduleDocument(
             schemaVersion = NativeScheduleDocument.CURRENT_SCHEMA_VERSION,
             schedule = NativeScheduleMeta(
@@ -109,6 +142,30 @@ object NativeJsonCodec {
                             teacher = s.teacherOverride
                         )
                     }
+                )
+            },
+            adjustments = bundle.adjustments.map { a ->
+                NativeAdjustment(
+                    date = a.date,
+                    type = a.type.name,
+                    sourceDate = a.sourceDate,
+                    sourceDayOfWeek = a.sourceDayOfWeek,
+                    note = a.note
+                )
+            },
+            campusItems = campusItems.map { item ->
+                NativeCampusItem(
+                    category = item.category.name,
+                    courseName = item.courseName,
+                    color = item.colorHex,
+                    title = item.title,
+                    content = item.content,
+                    dueAtMillis = item.dueAtMillis,
+                    remindBeforeMinutes = item.remindBeforeMinutes,
+                    isCompleted = item.isCompleted,
+                    completedAtMillis = item.completedAtMillis,
+                    sourceText = item.sourceText,
+                    createdAtMillis = item.createdAtMillis
                 )
             }
         )
@@ -155,6 +212,39 @@ object NativeJsonCodec {
             )
         }
 
+        val adjustments = doc.adjustments.mapNotNull { a ->
+            val date = a.date.trim()
+            if (date.isEmpty()) return@mapNotNull null
+            ScheduleAdjustment(
+                date = date,
+                type = runCatching { AdjustmentType.valueOf(a.type.trim().uppercase()) }
+                    .getOrDefault(AdjustmentType.HOLIDAY),
+                sourceDate = a.sourceDate?.trim()?.takeIf { it.isNotEmpty() },
+                sourceDayOfWeek = a.sourceDayOfWeek?.coerceIn(1, 7),
+                note = a.note.trim()
+            )
+        }
+
+        val nowMillis = System.currentTimeMillis()
+        val campusItems = doc.campusItems.mapNotNull { item ->
+            val title = item.title.trim()
+            if (title.isEmpty()) return@mapNotNull null
+            CampusItem(
+                category = runCatching { CampusItemCategory.valueOf(item.category.trim().uppercase()) }
+                    .getOrDefault(CampusItemCategory.TODO),
+                courseName = item.courseName.trim(),
+                colorHex = if (CoursePalette.isValidHexColor(item.color)) item.color else "#FFCC99",
+                title = title,
+                content = item.content.trim(),
+                dueAtMillis = item.dueAtMillis,
+                remindBeforeMinutes = item.remindBeforeMinutes.coerceAtLeast(0),
+                isCompleted = item.isCompleted,
+                completedAtMillis = item.completedAtMillis,
+                sourceText = item.sourceText.trim(),
+                createdAtMillis = item.createdAtMillis.takeIf { it > 0L } ?: nowMillis
+            )
+        }
+
         ScheduleBundle(
             schedule = ScheduleConfig(
                 name = doc.schedule.name,
@@ -164,7 +254,9 @@ object NativeJsonCodec {
                 maxNodesPerDay = doc.schedule.maxNodesPerDay
             ),
             timeSlots = slots,
-            courses = courses
+            courses = courses,
+            adjustments = adjustments,
+            campusItems = campusItems
         )
     }
 }

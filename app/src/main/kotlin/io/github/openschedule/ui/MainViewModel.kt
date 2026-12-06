@@ -153,11 +153,15 @@ class MainViewModel(
                     onRefreshWidgets()
                 }
         }
-        // 当待办列表或提醒样式变化时，自动同步截止前本地闹钟
+        // 当待办列表或提醒样式/总开关变化时，自动同步截止前本地闹钟
         viewModelScope.launch {
-            combine(campusItems, reminderSettings) { items, settings -> items to settings.alertStyle }
-                .collect { (items, style) ->
-                    reminderScheduler.rescheduleTodoReminders(items, style)
+            combine(campusItems, reminderSettings) { items, settings -> items to settings }
+                .collect { (items, settings) ->
+                    reminderScheduler.rescheduleTodoReminders(
+                        items = items,
+                        alertStyle = settings.alertStyle,
+                        masterEnabled = settings.masterNotificationEnabled
+                    )
                 }
         }
     }
@@ -334,11 +338,12 @@ class MainViewModel(
         val bundle = currentBundle.value
         val scheduledCount = reminderScheduler.reschedule(bundle, settings)
         _upcomingReminders.value = reminderScheduler.previewUpcoming(bundle, settings, limit = 10)
-        val anyOn = settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled
-        _toastMessage.value = if (anyOn) {
-            "提醒设置已更新（未来 7 天已排期 $scheduledCount 条）"
-        } else {
-            "已关闭全部课程提醒"
+        val anyOn = settings.masterNotificationEnabled &&
+            (settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled)
+        _toastMessage.value = when {
+            !settings.masterNotificationEnabled -> "已关闭全部闹钟通知提醒"
+            anyOn -> "提醒设置已更新（未来 7 天已排期 $scheduledCount 条）"
+            else -> "已开启闹钟通知，请按需打开下方具体提醒项"
         }
     }
 
@@ -380,7 +385,8 @@ class MainViewModel(
     /** 导出标准 .ics 系统日历文本（自动联动调休规则与课前提醒分钟数） */
     fun buildIcsExport(): IcsExporter.ExportResult? {
         val bundle = currentBundle.value ?: return null
-        val minutes = if (reminderSettings.value.enabled) reminderSettings.value.minutesBefore else 0
+        val settings = reminderSettings.value
+        val minutes = if (settings.masterNotificationEnabled && settings.enabled) settings.minutesBefore else 0
         return IcsExporter.export(bundle = bundle, alarmMinutesBefore = minutes)
     }
 
@@ -393,10 +399,15 @@ class MainViewModel(
         }
         viewModelScope.launch {
             repository.upsertCampusItem(item)
-            val hint = if (item.dueAtMillis != null && item.remindBeforeMinutes > 0 && !item.isCompleted) {
-                "已保存「${item.title.trim()}」并安排截止前提醒"
-            } else {
-                "已保存「${item.title.trim()}」"
+            onRefreshWidgets()
+            val wantsRemind = item.dueAtMillis != null && item.remindBeforeMinutes > 0 && !item.isCompleted
+            val hint = when {
+                wantsRemind && reminderSettings.value.masterNotificationEnabled ->
+                    "已保存「${item.title.trim()}」并安排截止前提醒"
+                wantsRemind ->
+                    "已保存「${item.title.trim()}」（闹钟通知总开关未开启，可在「我的 → 课程提醒设置」开启）"
+                else ->
+                    "已保存「${item.title.trim()}」"
             }
             _toastMessage.value = hint
         }
@@ -405,6 +416,7 @@ class MainViewModel(
     fun toggleCampusItemCompleted(id: Long, completed: Boolean) {
         viewModelScope.launch {
             repository.setCampusItemCompleted(id, completed)
+            onRefreshWidgets()
             _toastMessage.value = if (completed) "已标记完成" else "已恢复为待处理"
         }
     }
@@ -412,6 +424,7 @@ class MainViewModel(
     fun deleteCampusItem(id: Long) {
         viewModelScope.launch {
             repository.deleteCampusItem(id)
+            onRefreshWidgets()
             _toastMessage.value = "已删除该记录"
         }
     }
@@ -419,6 +432,7 @@ class MainViewModel(
     fun clearCompletedCampusItems() {
         viewModelScope.launch {
             repository.clearCompletedCampusItems()
+            onRefreshWidgets()
             _toastMessage.value = "已清空已完成记录"
         }
     }
@@ -532,8 +546,9 @@ class MainViewModel(
                         _toastMessage.value = "存在阻断级错误，请修正 JSON 后重试"
                         return@launch
                     }
+                    val normalized = preview.report.normalizedBundle
                     val (_, skipped) = repository.importBundle(
-                        preview.report.normalizedBundle,
+                        normalized,
                         _selectedImportStrategy.value
                     )
                     repository.getCurrentScheduleBundleOnce()?.let { updated ->
@@ -545,8 +560,13 @@ class MainViewModel(
                     }
                     _importPreview.value = null
                     _jsonInputText.value = ""
-                    val extra = if (skipped > 0) "（已自动跳过 $skipped 条重复排课）" else ""
-                    _toastMessage.value = "导入成功$extra"
+                    val extras = buildList {
+                        if (skipped > 0) add("跳过 $skipped 条重复排课")
+                        if (normalized.adjustments.isNotEmpty()) add("含 ${normalized.adjustments.size} 条调休规则")
+                        if (normalized.campusItems.isNotEmpty()) add("含 ${normalized.campusItems.size} 条待办/通知")
+                    }.joinToString("，")
+                    val extraText = if (extras.isNotEmpty()) "（$extras）" else ""
+                    _toastMessage.value = "导入成功$extraText"
                 }
 
                 is ImportPreviewResult.TimeSlotsReady -> {
@@ -564,7 +584,9 @@ class MainViewModel(
     }
 
     fun buildNativeExportJson(): String? =
-        currentBundle.value?.let { NativeJsonCodec.encode(it) }
+        currentBundle.value?.let { bundle ->
+            NativeJsonCodec.encode(bundle, campusItems.value)
+        }
 
     fun buildShiGuangExportJson(): String? =
         currentBundle.value?.let { ShiGuangAdapter.encodeBackupDocument(it) }

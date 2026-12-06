@@ -6,23 +6,112 @@ import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import androidx.core.content.ContextCompat
+import io.github.openschedule.MainActivity
 import io.github.openschedule.OpenScheduleApplication
 import io.github.openschedule.R
 import kotlinx.coroutines.runBlocking
 import java.time.LocalDate
 import java.time.LocalTime
 
-/** 「今日课表」小组件 ListView 远程列表数据源 */
+/** 「今日课表（4×2）」小组件 ListView 远程列表数据源（课程 + 今日/24h 待办联动） */
 class TodayScheduleWidgetService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
         TodayCourseRemoteViewsFactory(applicationContext)
+}
+
+internal sealed class TodayWidgetRow {
+    data class CourseRow(val item: WidgetCourseItem) : TodayWidgetRow()
+    data class TodoRow(val item: WidgetTodoItem) : TodayWidgetRow()
+}
+
+internal fun buildTodayScheduleRowView(context: Context, row: TodayWidgetRow): RemoteViews {
+    val views = RemoteViews(context.packageName, R.layout.widget_today_course_item)
+    when (row) {
+        is TodayWidgetRow.CourseRow -> {
+            val item = row.item
+            val isFinished = item.status == WidgetClassStatus.FINISHED
+            views.setTextViewText(R.id.tv_item_course_name, item.courseName)
+            views.setInt(R.id.iv_course_color_bar, "setColorFilter", item.colorInt)
+
+            val meta = buildString {
+                append(item.timeSummary)
+                if (item.location.isNotBlank()) append(" · @${item.location}")
+                if (item.teacher.isNotBlank()) append(" · ${item.teacher}")
+            }
+            views.setTextViewText(R.id.tv_item_meta, meta)
+
+            val primaryColor = ContextCompat.getColor(
+                context,
+                if (isFinished) R.color.widget_text_muted else R.color.widget_text_primary
+            )
+            val secondaryColor = ContextCompat.getColor(
+                context,
+                if (isFinished) R.color.widget_text_muted else R.color.widget_text_secondary
+            )
+            views.setTextColor(R.id.tv_item_course_name, primaryColor)
+            views.setTextColor(R.id.tv_item_meta, secondaryColor)
+
+            when (item.status) {
+                WidgetClassStatus.IN_PROGRESS -> {
+                    views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_item_status, "上课中")
+                    views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_active_text))
+                }
+                WidgetClassStatus.NEXT -> {
+                    views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_item_status, "下一节")
+                    views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_next_text))
+                }
+                WidgetClassStatus.FINISHED -> {
+                    views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_item_status, "已结束")
+                    views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_text_muted))
+                }
+                WidgetClassStatus.UPCOMING -> {
+                    views.setViewVisibility(R.id.tv_item_status, View.GONE)
+                }
+            }
+
+            views.setOnClickFillInIntent(
+                R.id.widget_course_item_root,
+                Intent().putExtra(MainActivity.EXTRA_TARGET_TAB, 0)
+            )
+        }
+
+        is TodayWidgetRow.TodoRow -> {
+            val todo = row.item
+            views.setTextViewText(R.id.tv_item_course_name, todo.title)
+            views.setInt(R.id.iv_course_color_bar, "setColorFilter", todo.colorInt)
+            val meta = buildList {
+                add(todo.dueLabel)
+                if (todo.courseName.isNotBlank()) add(todo.courseName)
+            }.joinToString(" · ")
+            views.setTextViewText(R.id.tv_item_meta, meta)
+            views.setTextColor(R.id.tv_item_course_name, ContextCompat.getColor(context, R.color.widget_text_primary))
+            views.setTextColor(R.id.tv_item_meta, ContextCompat.getColor(context, R.color.widget_text_secondary))
+            views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
+            views.setTextViewText(R.id.tv_item_status, if (todo.isOverdue) "已逾期" else "待办")
+            views.setTextColor(
+                R.id.tv_item_status,
+                ContextCompat.getColor(
+                    context,
+                    if (todo.isOverdue) R.color.widget_status_active_text else R.color.widget_status_next_text
+                )
+            )
+            views.setOnClickFillInIntent(
+                R.id.widget_course_item_root,
+                Intent().putExtra(MainActivity.EXTRA_TARGET_TAB, 2)
+            )
+        }
+    }
+    return views
 }
 
 private class TodayCourseRemoteViewsFactory(
     private val context: Context
 ) : RemoteViewsService.RemoteViewsFactory {
 
-    private var items: List<WidgetCourseItem> = emptyList()
+    private var rows: List<TodayWidgetRow> = emptyList()
 
     override fun onCreate() {
         reloadData()
@@ -34,72 +123,32 @@ private class TodayCourseRemoteViewsFactory(
 
     private fun reloadData() {
         val app = context.applicationContext as? OpenScheduleApplication ?: return
-        val bundle = runCatching {
-            runBlocking { app.repository.getCurrentScheduleBundleOnce() }
-        }.getOrNull()
-        items = if (bundle != null) {
+        val (bundle, campusItems) = runCatching {
+            runBlocking {
+                app.repository.getCurrentScheduleBundleOnce() to app.repository.getAllCampusItemsOnce()
+            }
+        }.getOrDefault(null to emptyList())
+        val courseRows = if (bundle != null) {
             ScheduleWidgetData.collectCoursesForDate(bundle, LocalDate.now(), LocalDate.now(), LocalTime.now())
+                .map { TodayWidgetRow.CourseRow(it) }
         } else {
             emptyList()
         }
+        val todoRows = ScheduleWidgetData.collectUrgentTodos(campusItems)
+            .take(5)
+            .map { TodayWidgetRow.TodoRow(it) }
+        rows = courseRows + todoRows
     }
 
     override fun onDestroy() {
-        items = emptyList()
+        rows = emptyList()
     }
 
-    override fun getCount(): Int = items.size
+    override fun getCount(): Int = rows.size
 
     override fun getViewAt(position: Int): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_today_course_item)
-        val item = items.getOrNull(position) ?: return views
-
-        val isFinished = item.status == WidgetClassStatus.FINISHED
-        views.setTextViewText(R.id.tv_item_course_name, item.courseName)
-        views.setInt(R.id.iv_course_color_bar, "setColorFilter", item.colorInt)
-
-        val meta = buildString {
-            append(item.timeSummary)
-            if (item.location.isNotBlank()) append(" · @${item.location}")
-            if (item.teacher.isNotBlank()) append(" · ${item.teacher}")
-        }
-        views.setTextViewText(R.id.tv_item_meta, meta)
-
-        val primaryColor = ContextCompat.getColor(
-            context,
-            if (isFinished) R.color.widget_text_muted else R.color.widget_text_primary
-        )
-        val secondaryColor = ContextCompat.getColor(
-            context,
-            if (isFinished) R.color.widget_text_muted else R.color.widget_text_secondary
-        )
-        views.setTextColor(R.id.tv_item_course_name, primaryColor)
-        views.setTextColor(R.id.tv_item_meta, secondaryColor)
-
-        when (item.status) {
-            WidgetClassStatus.IN_PROGRESS -> {
-                views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
-                views.setTextViewText(R.id.tv_item_status, "上课中")
-                views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_active_text))
-            }
-            WidgetClassStatus.NEXT -> {
-                views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
-                views.setTextViewText(R.id.tv_item_status, "下一节")
-                views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_next_text))
-            }
-            WidgetClassStatus.FINISHED -> {
-                views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
-                views.setTextViewText(R.id.tv_item_status, "已结束")
-                views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_text_muted))
-            }
-            WidgetClassStatus.UPCOMING -> {
-                views.setViewVisibility(R.id.tv_item_status, View.GONE)
-            }
-        }
-
-        // 点击列表项打开主应用
-        views.setOnClickFillInIntent(R.id.widget_course_item_root, Intent())
-        return views
+        val row = rows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_today_course_item)
+        return buildTodayScheduleRowView(context, row)
     }
 
     override fun getLoadingView(): RemoteViews? = null

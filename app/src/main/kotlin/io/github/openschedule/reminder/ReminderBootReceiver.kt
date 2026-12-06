@@ -30,7 +30,11 @@ class ReminderBootReceiver : BroadcastReceiver() {
                 val bundle = app.repository.getCurrentScheduleBundleOnce()
                 app.reminderScheduler.reschedule(bundle, settings)
                 val todoItems = app.repository.getActiveRemindableCampusItemsOnce()
-                app.reminderScheduler.rescheduleTodoReminders(todoItems, settings.alertStyle)
+                app.reminderScheduler.rescheduleTodoReminders(
+                    items = todoItems,
+                    alertStyle = settings.alertStyle,
+                    masterEnabled = settings.masterNotificationEnabled
+                )
             } catch (_: Throwable) {
                 // 静默兜底，防止异常影响系统广播队列
             } finally {

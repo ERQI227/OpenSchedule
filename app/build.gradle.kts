@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.openschedule"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.4.2"
+        versionCode = 32
+        versionName = "0.5.0"
     }
 
     splits {

@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.RemoteViews
 import io.github.openschedule.MainActivity
 import io.github.openschedule.OpenScheduleApplication
@@ -52,7 +53,10 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                 } else {
                     emptyList()
                 }
-                val tomorrowCourses = if (bundle != null && todayCourses.isEmpty()) {
+                val urgentTodos = app?.repository?.getAllCampusItemsOnce()
+                    ?.let { ScheduleWidgetData.collectUrgentTodos(it) }
+                    .orEmpty()
+                val tomorrowCourses = if (bundle != null && todayCourses.isEmpty() && urgentTodos.isEmpty()) {
                     ScheduleWidgetData.collectCoursesForDate(bundle, today.plusDays(1), today, nowTime)
                 } else {
                     emptyList()
@@ -62,14 +66,15 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                     val views = RemoteViews(context.packageName, R.layout.widget_today_schedule)
                     views.setTextViewText(R.id.tv_widget_date, dateTitle)
                     views.setTextViewText(R.id.tv_widget_week, weekLabel)
-                    views.setTextViewText(
-                        R.id.tv_widget_count,
-                        if (todayCourses.isEmpty()) "无课" else "共${todayCourses.size}节"
-                    )
+                    val countSummary = buildList {
+                        add(if (todayCourses.isEmpty()) "无课" else "共${todayCourses.size}节")
+                        if (urgentTodos.isNotEmpty()) add("${urgentTodos.size}待办")
+                    }.joinToString(" · ")
+                    views.setTextViewText(R.id.tv_widget_count, countSummary)
 
-                    // 空态文案（今天无课时顺带预告明天首节课）
-                    if (todayCourses.isEmpty()) {
-                        views.setTextViewText(R.id.tv_widget_empty_title, "今天没有课程安排")
+                    // 空态文案（今天无课且无待办时预告明天首节课）
+                    if (todayCourses.isEmpty() && urgentTodos.isEmpty()) {
+                        views.setTextViewText(R.id.tv_widget_empty_title, "今天没有课程与待办")
                         val firstTomorrow = tomorrowCourses.firstOrNull()
                         val sub = if (firstTomorrow != null) {
                             "明日共 ${tomorrowCourses.size} 节 · 首节 ${firstTomorrow.courseName}（${firstTomorrow.timeSummary}）"
@@ -79,15 +84,7 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(R.id.tv_widget_empty_sub, sub)
                     }
 
-                    // 绑定 ListView 远程列表数据源
-                    val serviceIntent = Intent(context, TodayScheduleWidgetService::class.java).apply {
-                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-                    }
-                    views.setRemoteAdapter(R.id.lv_widget_courses, serviceIntent)
-                    views.setEmptyView(R.id.lv_widget_courses, R.id.layout_widget_empty)
-
-                    // 点击抬头、空态或列表项打开主应用
+                    // 点击抬头、空态或列表项打开主应用（列表项通过 FillInIntent 区分今日课表 / 待办 Tab）
                     val openAppIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     }
@@ -97,9 +94,21 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                         openAppIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
+                    val templateFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val itemTemplatePending = PendingIntent.getActivity(
+                        context,
+                        widgetId + 15000,
+                        openAppIntent,
+                        templateFlags
+                    )
                     views.setOnClickPendingIntent(R.id.widget_today_header, openAppPending)
                     views.setOnClickPendingIntent(R.id.layout_widget_empty, openAppPending)
-                    views.setPendingIntentTemplate(R.id.lv_widget_courses, openAppPending)
+                    views.setPendingIntentTemplate(R.id.lv_widget_courses, itemTemplatePending)
+                    views.setEmptyView(R.id.lv_widget_courses, R.id.layout_widget_empty)
 
                     // 右上角「刷新」按钮点击立即刷新
                     val refreshIntent = Intent(context, TodayScheduleWidgetProvider::class.java).apply {
@@ -113,8 +122,20 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                     )
                     views.setOnClickPendingIntent(R.id.btn_widget_refresh, refreshPending)
 
-                    appWidgetManager.updateAppWidget(widgetId, views)
-                    appWidgetManager.notifyAppWidgetViewDataChanged(widgetId, R.id.lv_widget_courses)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val rows = todayCourses.map { TodayWidgetRow.CourseRow(it) } +
+                            urgentTodos.take(5).map { TodayWidgetRow.TodoRow(it) }
+                        val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
+                            .setHasStableIds(false)
+                            .setViewTypeCount(1)
+                        rows.forEachIndexed { idx, row ->
+                            itemsBuilder.addItem(idx.toLong(), buildTodayScheduleRowView(context, row))
+                        }
+                        views.setRemoteAdapter(R.id.lv_widget_courses, itemsBuilder.build())
+                        appWidgetManager.updateAppWidget(widgetId, views)
+                    } else {
+                        bindLegacyTodayAdapter(context, appWidgetManager, widgetId, views)
+                    }
                 }
             } catch (_: Throwable) {
                 // 静默兜底，防止异常阻塞 Launcher 更新
@@ -122,6 +143,22 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                 pendingResult.finish()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bindLegacyTodayAdapter(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        widgetId: Int,
+        views: RemoteViews
+    ) {
+        val serviceIntent = Intent(context, TodayScheduleWidgetService::class.java).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+        }
+        views.setRemoteAdapter(R.id.lv_widget_courses, serviceIntent)
+        appWidgetManager.updateAppWidget(widgetId, views)
+        appWidgetManager.notifyAppWidgetViewDataChanged(widgetId, R.id.lv_widget_courses)
     }
 
     companion object {

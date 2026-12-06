@@ -155,10 +155,52 @@ object ScheduleValidator {
         // L4 同周同时段冲突检测（仅针对按节次排课的课程）
         detectNodeConflicts(normalizedCourses, issues)
 
+        // 校验调休规则（日期合法且同日去重）
+        val seenAdjDates = mutableSetOf<String>()
+        val normalizedAdjustments = mutableListOf<ScheduleAdjustment>()
+        bundle.adjustments.forEachIndexed { idx, adj ->
+            val aPath = "adjustments[$idx]"
+            val dateStr = adj.date.trim()
+            if (runCatching { LocalDate.parse(dateStr) }.isFailure) {
+                issues += ValidationIssue(IssueSeverity.WARNING, aPath, "调休规则日期「$dateStr」格式无效，已忽略")
+                return@forEachIndexed
+            }
+            if (!seenAdjDates.add(dateStr)) {
+                issues += ValidationIssue(IssueSeverity.WARNING, aPath, "日期 $dateStr 存在重复调休规则，已保留首条")
+                return@forEachIndexed
+            }
+            val safeSourceDate = adj.sourceDate?.trim()?.takeIf {
+                it.isNotEmpty() && runCatching { LocalDate.parse(it) }.isSuccess
+            }
+            val safeSourceDow = adj.sourceDayOfWeek?.takeIf { it in 1..7 }
+            normalizedAdjustments += adj.copy(
+                date = dateStr,
+                sourceDate = safeSourceDate,
+                sourceDayOfWeek = safeSourceDow,
+                note = adj.note.trim()
+            )
+        }
+
+        // 校验待办/通知条目（标题非空、颜色合法）
+        val normalizedCampusItems = bundle.campusItems.mapNotNull { item ->
+            val trimmedTitle = item.title.trim()
+            if (trimmedTitle.isEmpty()) return@mapNotNull null
+            item.copy(
+                title = trimmedTitle,
+                courseName = item.courseName.trim(),
+                colorHex = if (CoursePalette.isValidHexColor(item.colorHex)) item.colorHex else "#FFCC99",
+                content = item.content.trim(),
+                remindBeforeMinutes = item.remindBeforeMinutes.coerceAtLeast(0),
+                sourceText = item.sourceText.trim()
+            )
+        }
+
         val normalizedBundle = bundle.copy(
             schedule = cfg.copy(weekStartDay = safeWeekStart),
             timeSlots = normalizedSlots.ifEmpty { DefaultTimeSlots.standard12().take(safeMaxNodes) },
-            courses = normalizedCourses
+            courses = normalizedCourses,
+            adjustments = normalizedAdjustments,
+            campusItems = normalizedCampusItems
         )
         return ValidationReport(
             normalizedBundle = normalizedBundle,

@@ -141,7 +141,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
+        if (intent == null) return
+        val requestedTab = intent.getIntExtra(EXTRA_TARGET_TAB, -1)
+        if (requestedTab in 0..3) {
+            pendingRoute = IncomingRouteRequest(
+                id = System.nanoTime(),
+                tabIndex = requestedTab
+            )
+            return
+        }
+        if (intent.action != Intent.ACTION_SEND) return
         val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {
@@ -196,6 +205,10 @@ class MainActivity : ComponentActivity() {
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
     }.getOrNull()
+
+    companion object {
+        const val EXTRA_TARGET_TAB = "extra_target_tab"
+    }
 }
 
 @Composable
@@ -283,7 +296,12 @@ private fun OpenScheduleRoot(
             when (selectedTab) {
                 0 -> TodayScheduleScreen(
                     bundle = currentBundle,
-                    selectedWeek = selectedWeek
+                    selectedWeek = selectedWeek,
+                    campusItems = campusItems,
+                    onSaveCourse = viewModel::saveCourse,
+                    onDeleteCourse = viewModel::deleteCourse,
+                    onToggleTodoComplete = viewModel::toggleCampusItemCompleted,
+                    onOpenTodoTab = { selectedTab = 2 }
                 )
 
                 1 -> WeekScheduleScreen(

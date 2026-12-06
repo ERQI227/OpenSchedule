@@ -231,4 +231,68 @@ class ScheduleImportServiceTest {
         assertTrue(roundtrip is ImportPreviewResult.ScheduleReady)
         assertEquals(DetectedJsonFormat.SHIGUANG_BACKUP, (roundtrip as ImportPreviewResult.ScheduleReady).detectedFormat)
     }
+
+    @Test
+    fun `roundtrips Native v1_1 json with adjustments and campus items`() {
+        val original = io.github.openschedule.core.model.ScheduleBundle(
+            schedule = ScheduleConfig(
+                name = "2026年秋季完整备份",
+                startDate = "2026-08-31",
+                totalWeeks = 20,
+                weekStartDay = 1,
+                maxNodesPerDay = 12
+            ),
+            courses = emptyList(),
+            adjustments = listOf(
+                io.github.openschedule.core.model.ScheduleAdjustment(
+                    date = "2026-10-01",
+                    type = io.github.openschedule.core.model.AdjustmentType.HOLIDAY,
+                    note = "国庆放假"
+                ),
+                io.github.openschedule.core.model.ScheduleAdjustment(
+                    date = "2026-10-10",
+                    type = io.github.openschedule.core.model.AdjustmentType.SWAP_DAY,
+                    sourceDate = "2026-10-05",
+                    sourceDayOfWeek = 1,
+                    note = "国庆调休补周一"
+                )
+            ),
+            campusItems = listOf(
+                io.github.openschedule.core.model.CampusItem(
+                    category = io.github.openschedule.core.model.CampusItemCategory.TODO,
+                    courseName = "高等数学",
+                    colorHex = "#99C8FF",
+                    title = "提交第三章习题",
+                    content = "学习通拍照上传",
+                    dueAtMillis = 1796558400000L,
+                    remindBeforeMinutes = 60,
+                    isCompleted = false,
+                    sourceText = "请同学们今晚20点前提交第三章习题"
+                ),
+                io.github.openschedule.core.model.CampusItem(
+                    category = io.github.openschedule.core.model.CampusItemCategory.NOTICE,
+                    title = "观影通知原文",
+                    sourceText = "今晚19:30在8703教室观看影片"
+                )
+            )
+        )
+
+        val encoded = NativeJsonCodec.encode(original)
+        assertTrue(encoded.contains("\"schemaVersion\": \"1.1\""))
+        assertTrue(encoded.contains("国庆调休补周一"))
+        assertTrue(encoded.contains("提交第三章习题"))
+
+        val parsed = ScheduleImportService.parseAndValidate(encoded, fallback)
+        assertTrue(parsed is ImportPreviewResult.ScheduleReady)
+        val ready = parsed as ImportPreviewResult.ScheduleReady
+        assertTrue(ready.report.canImport)
+        val restored = ready.report.normalizedBundle
+        assertEquals(2, restored.adjustments.size)
+        assertEquals("2026-10-10", restored.adjustments[1].date)
+        assertEquals("2026-10-05", restored.adjustments[1].sourceDate)
+        assertEquals(2, restored.campusItems.size)
+        assertEquals("提交第三章习题", restored.campusItems[0].title)
+        assertEquals(60, restored.campusItems[0].remindBeforeMinutes)
+        assertEquals(io.github.openschedule.core.model.CampusItemCategory.NOTICE, restored.campusItems[1].category)
+    }
 }

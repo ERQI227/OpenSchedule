@@ -1,11 +1,16 @@
 package io.github.openschedule.widget
 
+import io.github.openschedule.core.model.CampusItem
+import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 internal enum class WidgetClassStatus {
     IN_PROGRESS,
@@ -23,6 +28,15 @@ internal data class WidgetCourseItem(
     val status: WidgetClassStatus,
     val startTime: LocalTime,
     val endTime: LocalTime
+)
+
+internal data class WidgetTodoItem(
+    val id: Long,
+    val title: String,
+    val courseName: String,
+    val colorInt: Int,
+    val dueLabel: String,
+    val isOverdue: Boolean
 )
 
 internal data class NextClassSnapshot(
@@ -172,6 +186,47 @@ internal object ScheduleWidgetData {
             locationLine = bundle.schedule.name,
             colorInt = parseColorIntSafe("#A7F3D0")
         )
+    }
+
+    /** 聚合今日 / 24 小时内即将截止（含已逾期未完成）的待办与课表异动，供桌面小组件联动展示 */
+    fun collectUrgentTodos(
+        items: List<CampusItem>,
+        nowMillis: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<WidgetTodoItem> {
+        val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        val endOfTodayMillis = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+        val windowEndMillis = maxOf(nowMillis + 24L * 3600L * 1000L, endOfTodayMillis)
+        val hmFmt = DateTimeFormatter.ofPattern("HH:mm")
+
+        return items
+            .filter { item ->
+                !item.isCompleted &&
+                    item.category != CampusItemCategory.NOTICE &&
+                    item.dueAtMillis != null &&
+                    item.dueAtMillis!! <= windowEndMillis
+            }
+            .sortedBy { it.dueAtMillis ?: Long.MAX_VALUE }
+            .map { item ->
+                val due = item.dueAtMillis!!
+                val dueDt = Instant.ofEpochMilli(due).atZone(zone)
+                val isOverdue = due < nowMillis
+                val hm = dueDt.toLocalTime().format(hmFmt)
+                val dueLabel = when {
+                    isOverdue -> "已逾期 ${dueDt.monthValue}/${dueDt.dayOfMonth} $hm"
+                    dueDt.toLocalDate() == today -> "今日 $hm 截止"
+                    dueDt.toLocalDate() == today.plusDays(1) -> "明日 $hm 截止"
+                    else -> "${dueDt.monthValue}/${dueDt.dayOfMonth} $hm"
+                }
+                WidgetTodoItem(
+                    id = item.id,
+                    title = item.title,
+                    courseName = item.courseName,
+                    colorInt = parseColorIntSafe(item.colorHex),
+                    dueLabel = dueLabel,
+                    isOverdue = isOverdue
+                )
+            }
     }
 
     private const val DEFAULT_COURSE_COLOR_INT: Int = 0xFFFFCC99.toInt()

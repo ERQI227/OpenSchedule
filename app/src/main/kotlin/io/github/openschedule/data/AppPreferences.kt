@@ -20,6 +20,8 @@ enum class ReminderAlertStyle(val label: String) {
 
 /** 课程提醒偏好 */
 data class ReminderSettings(
+    /** 闹钟通知总开关：由用户自主决定是否需要任何课前/早晚/待办闹钟通知（默认关闭） */
+    val masterNotificationEnabled: Boolean = false,
     val enabled: Boolean = false,
     val minutesBefore: Int = 15,
     val onlyCurrentWeek: Boolean = true,
@@ -92,6 +94,7 @@ class AppPreferences(context: Context) {
             eveningPreviewTime = safeEvening
         )
         prefs.edit()
+            .putBoolean(KEY_REMINDER_MASTER_ENABLED, normalized.masterNotificationEnabled)
             .putBoolean(KEY_REMINDER_ENABLED, normalized.enabled)
             .putInt(KEY_REMINDER_MINUTES_BEFORE, normalized.minutesBefore)
             .putBoolean(KEY_REMINDER_ONLY_CURRENT_WEEK, normalized.onlyCurrentWeek)
@@ -110,21 +113,33 @@ class AppPreferences(context: Context) {
         showWeekend = prefs.getBoolean(KEY_SHOW_WEEKEND, true)
     )
 
-    private fun loadReminderSettings(): ReminderSettings = ReminderSettings(
-        enabled = prefs.getBoolean(KEY_REMINDER_ENABLED, false),
-        minutesBefore = prefs.getInt(KEY_REMINDER_MINUTES_BEFORE, 15).coerceIn(1, 120),
-        onlyCurrentWeek = prefs.getBoolean(KEY_REMINDER_ONLY_CURRENT_WEEK, true),
-        skipWeekend = prefs.getBoolean(KEY_REMINDER_SKIP_WEEKEND, false),
-        alertStyle = runCatching {
-            ReminderAlertStyle.valueOf(
-                prefs.getString(KEY_REMINDER_ALERT_STYLE, ReminderAlertStyle.SOUND_AND_VIBRATE.name).orEmpty()
-            )
-        }.getOrDefault(ReminderAlertStyle.SOUND_AND_VIBRATE),
-        morningSummaryEnabled = prefs.getBoolean(KEY_REMINDER_MORNING_ENABLED, false),
-        morningSummaryTime = normalizeHHmm(prefs.getString(KEY_REMINDER_MORNING_TIME, "07:30"), "07:30"),
-        eveningPreviewEnabled = prefs.getBoolean(KEY_REMINDER_EVENING_ENABLED, false),
-        eveningPreviewTime = normalizeHHmm(prefs.getString(KEY_REMINDER_EVENING_TIME, "21:30"), "21:30")
-    )
+    private fun loadReminderSettings(): ReminderSettings {
+        val enabled = prefs.getBoolean(KEY_REMINDER_ENABLED, false)
+        val morning = prefs.getBoolean(KEY_REMINDER_MORNING_ENABLED, false)
+        val evening = prefs.getBoolean(KEY_REMINDER_EVENING_ENABLED, false)
+        val legacyAnyOn = enabled || morning || evening
+        val master = if (prefs.contains(KEY_REMINDER_MASTER_ENABLED)) {
+            prefs.getBoolean(KEY_REMINDER_MASTER_ENABLED, false)
+        } else {
+            legacyAnyOn
+        }
+        return ReminderSettings(
+            masterNotificationEnabled = master,
+            enabled = enabled,
+            minutesBefore = prefs.getInt(KEY_REMINDER_MINUTES_BEFORE, 15).coerceIn(1, 120),
+            onlyCurrentWeek = prefs.getBoolean(KEY_REMINDER_ONLY_CURRENT_WEEK, true),
+            skipWeekend = prefs.getBoolean(KEY_REMINDER_SKIP_WEEKEND, false),
+            alertStyle = runCatching {
+                ReminderAlertStyle.valueOf(
+                    prefs.getString(KEY_REMINDER_ALERT_STYLE, ReminderAlertStyle.SOUND_AND_VIBRATE.name).orEmpty()
+                )
+            }.getOrDefault(ReminderAlertStyle.SOUND_AND_VIBRATE),
+            morningSummaryEnabled = morning,
+            morningSummaryTime = normalizeHHmm(prefs.getString(KEY_REMINDER_MORNING_TIME, "07:30"), "07:30"),
+            eveningPreviewEnabled = evening,
+            eveningPreviewTime = normalizeHHmm(prefs.getString(KEY_REMINDER_EVENING_TIME, "21:30"), "21:30")
+        )
+    }
 
     private fun normalizeHHmm(raw: String?, fallback: String): String {
         val text = raw?.trim().orEmpty()
@@ -145,6 +160,7 @@ class AppPreferences(context: Context) {
         private const val KEY_SHOW_WEEKEND = "show_weekend"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_START_PAGE = "start_page"
+        private const val KEY_REMINDER_MASTER_ENABLED = "reminder_master_enabled"
         private const val KEY_REMINDER_ENABLED = "reminder_enabled"
         private const val KEY_REMINDER_MINUTES_BEFORE = "reminder_minutes_before"
         private const val KEY_REMINDER_ONLY_CURRENT_WEEK = "reminder_only_current_week"

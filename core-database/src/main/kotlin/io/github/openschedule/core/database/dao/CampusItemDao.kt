@@ -25,6 +25,17 @@ interface CampusItemDao {
     @Query(
         """
         SELECT * FROM campus_items
+        ORDER BY is_completed ASC,
+                 CASE WHEN due_at_millis IS NULL THEN 1 ELSE 0 END ASC,
+                 due_at_millis ASC,
+                 created_at_millis DESC
+        """
+    )
+    suspend fun getAllOnce(): List<CampusItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM campus_items
         WHERE is_completed = 0 AND due_at_millis IS NOT NULL AND remind_before_minutes > 0
         ORDER BY due_at_millis ASC
         """
@@ -33,6 +44,9 @@ interface CampusItemDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: CampusItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<CampusItemEntity>)
 
     @Update
     suspend fun update(entity: CampusItemEntity)

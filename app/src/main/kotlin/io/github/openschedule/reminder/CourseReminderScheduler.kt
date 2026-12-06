@@ -91,6 +91,7 @@ class CourseReminderScheduler(private val context: Context) {
         // 即使提醒总开关关闭，只要桌面放置了小组件也维持一次课间/零点静默刷新闹钟
         scheduleNextWidgetRefresh(bundle)
 
+        if (!settings.masterNotificationEnabled) return 0
         val anyEnabled = settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled
         if (!anyEnabled) return 0
 
@@ -195,7 +196,7 @@ class CourseReminderScheduler(private val context: Context) {
         bundle: ScheduleBundle?,
         settings: ReminderSettings
     ): List<PlannedReminder> {
-        if (bundle == null) return emptyList()
+        if (bundle == null || !settings.masterNotificationEnabled) return emptyList()
         if (!settings.enabled && !settings.morningSummaryEnabled && !settings.eveningPreviewEnabled) {
             return emptyList()
         }
@@ -351,9 +352,11 @@ class CourseReminderScheduler(private val context: Context) {
     /** 重排未完成待办/异动的截止前本地闹钟提醒（独立请求码段，不与课前提醒冲突） */
     fun rescheduleTodoReminders(
         items: List<CampusItem>,
-        alertStyle: ReminderAlertStyle = ReminderAlertStyle.SOUND_AND_VIBRATE
+        alertStyle: ReminderAlertStyle = ReminderAlertStyle.SOUND_AND_VIBRATE,
+        masterEnabled: Boolean = true
     ): Int {
         cancelTodoReminders()
+        if (!masterEnabled) return 0
         val nowMillis = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         val dueFmt = DateTimeFormatter.ofPattern("MM月dd日 HH:mm")

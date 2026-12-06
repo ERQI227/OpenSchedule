@@ -191,7 +191,13 @@ fun JsonImportExportScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("识别格式：${preview.detectedFormat.displayName}", fontWeight = FontWeight.Bold)
-                            Text("课表：${bundle.schedule.name} | 共 ${bundle.courses.size} 门课 / $sessionCount 条排课")
+                            val extraParts = buildList {
+                                if (bundle.adjustments.isNotEmpty()) add("${bundle.adjustments.size} 条调休")
+                                if (bundle.campusItems.isNotEmpty()) add("${bundle.campusItems.size} 条待办/通知")
+                            }.joinToString(" · ")
+                            val summaryLine = "课表：${bundle.schedule.name} | 共 ${bundle.courses.size} 门课 / $sessionCount 条排课" +
+                                if (extraParts.isNotEmpty()) " · $extraParts" else ""
+                            Text(summaryLine)
 
                             if (report.blockers.isNotEmpty()) {
                                 Text("阻断错误 (${report.blockers.size})：", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)

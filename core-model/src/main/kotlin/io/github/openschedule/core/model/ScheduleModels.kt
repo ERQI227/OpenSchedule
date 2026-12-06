@@ -122,7 +122,8 @@ data class ScheduleBundle(
     val schedule: ScheduleConfig,
     val timeSlots: List<TimeSlot> = DefaultTimeSlots.standard12(),
     val courses: List<Course> = emptyList(),
-    val adjustments: List<ScheduleAdjustment> = emptyList()
+    val adjustments: List<ScheduleAdjustment> = emptyList(),
+    val campusItems: List<CampusItem> = emptyList()
 )
 
 /** 预设高校 12 节标准作息模板 */

@@ -67,7 +67,11 @@ class CourseReminderReceiver : BroadcastReceiver() {
                 val bundle = app.repository.getCurrentScheduleBundleOnce()
                 app.reminderScheduler.reschedule(bundle, settings)
                 val todoItems = app.repository.getActiveRemindableCampusItemsOnce()
-                app.reminderScheduler.rescheduleTodoReminders(todoItems, settings.alertStyle)
+                app.reminderScheduler.rescheduleTodoReminders(
+                    items = todoItems,
+                    alertStyle = settings.alertStyle,
+                    masterEnabled = settings.masterNotificationEnabled
+                )
             } catch (_: Throwable) {
                 // 静默忽略续排异常，不影响通知送达
             } finally {

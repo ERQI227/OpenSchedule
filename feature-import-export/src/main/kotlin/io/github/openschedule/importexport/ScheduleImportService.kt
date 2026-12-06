@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonObject
 
 /** 自动识别的 JSON 文件格式 */
 enum class DetectedJsonFormat(val displayName: String) {
-    NATIVE_V1("简时课表标准格式 (v1.0)"),
+    NATIVE_V1("简时课表标准格式 (v1.x)"),
     SHIGUANG_BACKUP("拾光课程表完整备份格式"),
     SHIGUANG_COURSES("拾光课程表兼容格式 (课程列表)"),
     SHIGUANG_TIME_SLOTS("拾光课程表兼容格式 (作息时间表)"),

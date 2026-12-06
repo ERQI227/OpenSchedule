@@ -112,4 +112,30 @@ class ScheduleDateResolverTest {
         assertEquals(1, classes.size)
         assertEquals("形势与政策（双周）", classes.first().course.name)
     }
+
+    @Test
+    fun `maps custom time session to visual node range accurately`() {
+        val slots = DefaultTimeSlots.standard12()
+        // 18:30-20:15 跨越第 9 节(19:00-19:45)与第 10 节(19:55-20:40)
+        val eveningCustom = CourseSession(
+            dayOfWeek = 3,
+            isCustomTime = true,
+            customStartTime = "18:30",
+            customEndTime = "20:15",
+            weeks = listOf(1, 2)
+        )
+        assertEquals(9..10, ScheduleDateResolver.resolveVisualNodeRange(eveningCustom, slots, 12))
+
+        // 午休时段 12:10-13:20（无直接交集）应就近吸附且不越界
+        val noonCustom = CourseSession(
+            dayOfWeek = 2,
+            isCustomTime = true,
+            customStartTime = "12:10",
+            customEndTime = "13:20",
+            weeks = listOf(1)
+        )
+        val noonRange = ScheduleDateResolver.resolveVisualNodeRange(noonCustom, slots, 12)
+        assertTrue(noonRange.first in 4..5)
+        assertTrue(noonRange.last in noonRange.first..12)
+    }
 }

@@ -70,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -295,7 +296,7 @@ fun WeekScheduleScreen(
                 val activeEntries = remember(bundle, pageWeek) {
                     bundle.courses.flatMap { course ->
                         course.sessions
-                            .filter { it.isActiveInWeek(pageWeek) && !it.isCustomTime }
+                            .filter { it.isActiveInWeek(pageWeek) }
                             .map { session -> course to session }
                     }
                 }
@@ -305,8 +306,7 @@ fun WeekScheduleScreen(
                         course.sessions
                             .filter { s ->
                                 !s.isActiveInWeek(pageWeek) &&
-                                    s.weeks.any { w -> w > pageWeek } &&
-                                    !s.isCustomTime
+                                    s.weeks.any { w -> w > pageWeek }
                             }
                             .map { session -> course to session }
                     }
@@ -438,8 +438,7 @@ fun WeekScheduleScreen(
                                         bundle.courses.flatMap { course ->
                                             course.sessions
                                                 .filter { s ->
-                                                    !s.isCustomTime &&
-                                                        s.dayOfWeek == resolvedDay.effectiveDayOfWeek &&
+                                                    s.dayOfWeek == resolvedDay.effectiveDayOfWeek &&
                                                         s.isActiveInWeek(resolvedDay.effectiveWeek)
                                                 }
                                                 .map { session -> course to session }
@@ -458,12 +457,14 @@ fun WeekScheduleScreen(
                                     futureNonCurrentWeekEntries.filter { it.second.dayOfWeek == day }
                                 }
 
+                                fun visualRange(s: CourseSession): IntRange =
+                                    ScheduleDateResolver.resolveVisualNodeRange(s, bundle.timeSlots, maxNodes)
+
                                 fun collectOverlapping(startN: Int, endN: Int): List<OverlappingCourseItem> {
                                     val actives = dayActiveItems
                                         .filter { (_, other) ->
-                                            val os = other.startNode ?: return@filter false
-                                            val oe = other.endNode ?: os
-                                            os <= endN && oe >= startN
+                                            val r = visualRange(other)
+                                            r.first <= endN && r.last >= startN
                                         }
                                         .map { (c, s) ->
                                             OverlappingCourseItem(
@@ -476,9 +477,8 @@ fun WeekScheduleScreen(
                                         }
                                     val futures = dayAllFutureItems
                                         .filter { (_, other) ->
-                                            val os = other.startNode ?: return@filter false
-                                            val oe = other.endNode ?: os
-                                            os <= endN && oe >= startN
+                                            val r = visualRange(other)
+                                            r.first <= endN && r.last >= startN
                                         }
                                         .map { (c, s) ->
                                             OverlappingCourseItem(
@@ -511,17 +511,78 @@ fun WeekScheduleScreen(
 
                                     val primaryTextBase = if (isDark) Color(0xFFF1F5F9) else Color(0xFF1F2937)
                                     val secondaryTextBase = if (isDark) Color(0xFFCBD5E1) else Color(0xFF374151)
+                                    val surfaceCanvasColor = MaterialTheme.colorScheme.surface
 
-                                    // 先绘制非本周课程（保留原本马卡龙本色，仅降低透明度，不做灰白空框）
-                                    dayInactiveItems.forEach { (course, session) ->
-                                        val startN = (session.startNode ?: 1).coerceIn(1, maxNodes)
-                                        val endN = (session.endNode ?: startN).coerceIn(startN, maxNodes)
+                                    // 同一时段重叠卡片只渲染 1 张顶层代表卡，避免多张卡片叠加导致文字重影；
+                                    // 点击时仍通过 collectOverlapping 弹出完整「重叠课程列表」底部抽屉。
+                                    val visibleInactiveItems = run {
+                                        val sorted = dayInactiveItems.sortedWith(
+                                            compareBy<Pair<Course, CourseSession>>(
+                                                { (_, s) -> s.weeks.firstOrNull { it > pageWeek } ?: Int.MAX_VALUE },
+                                                { (_, s) ->
+                                                    val r = visualRange(s)
+                                                    -(r.last - r.first)
+                                                },
+                                                { (c, _) -> c.name }
+                                            )
+                                        )
+                                        val picked = mutableListOf<Pair<Course, CourseSession>>()
+                                        for (entry in sorted) {
+                                            val r = visualRange(entry.second)
+                                            // 若已被本周课完全覆盖，则无需再画底层非本周卡
+                                            val coveredByActive = dayActiveItems.any { (_, active) ->
+                                                val ar = visualRange(active)
+                                                ar.first <= r.first && ar.last >= r.last
+                                            }
+                                            if (coveredByActive) continue
+                                            // 若与已挑选的非本周代表卡时间重叠，不再重复绘制（由代表卡的层叠图标统一入口查看）
+                                            val overlapsPicked = picked.any { (_, other) ->
+                                                val or = visualRange(other)
+                                                or.first <= r.last && or.last >= r.first
+                                            }
+                                            if (!overlapsPicked) {
+                                                picked += entry
+                                            }
+                                        }
+                                        picked
+                                    }
+
+                                    val visibleActiveItems = run {
+                                        val sorted = dayActiveItems.sortedWith(
+                                            compareBy<Pair<Course, CourseSession>>(
+                                                { (_, s) ->
+                                                    val r = visualRange(s)
+                                                    -(r.last - r.first)
+                                                },
+                                                { (c, _) -> c.name }
+                                            )
+                                        )
+                                        val picked = mutableListOf<Pair<Course, CourseSession>>()
+                                        for (entry in sorted) {
+                                            val r = visualRange(entry.second)
+                                            val overlapsPicked = picked.any { (_, other) ->
+                                                val or = visualRange(other)
+                                                or.first <= r.last && or.last >= r.first
+                                            }
+                                            if (!overlapsPicked) {
+                                                picked += entry
+                                            }
+                                        }
+                                        picked
+                                    }
+
+                                    // 先绘制非本周课程（采用 100% 不透明柔和浅化混合色，既区分非本周又彻底杜绝透底重影）
+                                    visibleInactiveItems.forEach { (course, session) ->
+                                        val range = visualRange(session)
+                                        val startN = range.first
+                                        val endN = range.last
                                         val span = (endN - startN + 1).coerceAtLeast(1)
                                         val overlapping = collectOverlapping(startN, endN)
 
                                         val resolvedHex = resolvedColorByCourseId[course.id] ?: course.colorHex
                                         val rawColor = parseColorSafe(resolvedHex)
                                         val baseBg = if (isDark) darkenForDarkMode(rawColor) else rawColor
+                                        val opaqueSoftBg = lerp(surfaceCanvasColor, baseBg, if (isDark) 0.56f else 0.58f)
                                         val teacher = session.teacherOverride.ifBlank { course.teacher }
 
                                         Box(
@@ -530,7 +591,7 @@ fun WeekScheduleScreen(
                                                 .fillMaxWidth()
                                                 .height(nodeHeight * span - 4.dp)
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(baseBg.copy(alpha = if (isDark) 0.52f else 0.58f))
+                                                .background(opaqueSoftBg)
                                                 .clickable {
                                                     if (overlapping.size > 1) {
                                                         overlappingSheetItems = overlapping
@@ -542,11 +603,13 @@ fun WeekScheduleScreen(
                                         ) {
                                             Column(modifier = Modifier.fillMaxSize()) {
                                                 Text(
-                                                    text = "[非本周]",
+                                                    text = if (session.isCustomTime) "[非本周·${session.timeLabel()}]" else "[非本周]",
                                                     color = primaryTextBase.copy(alpha = 0.68f),
                                                     fontSize = 8.5.sp,
                                                     lineHeight = 10.sp,
-                                                    fontWeight = FontWeight.Medium
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = course.name,
@@ -593,9 +656,10 @@ fun WeekScheduleScreen(
                                     }
 
                                     // 再绘制本周课程卡片（柔和马卡龙本色全不透明，压在顶层）
-                                    dayActiveItems.forEach { (course, session) ->
-                                        val startN = (session.startNode ?: 1).coerceIn(1, maxNodes)
-                                        val endN = (session.endNode ?: startN).coerceIn(startN, maxNodes)
+                                    visibleActiveItems.forEach { (course, session) ->
+                                        val range = visualRange(session)
+                                        val startN = range.first
+                                        val endN = range.last
                                         val span = (endN - startN + 1).coerceAtLeast(1)
                                         val overlapping = collectOverlapping(startN, endN)
                                         val hasConflict = overlapping.size > 1
@@ -606,8 +670,16 @@ fun WeekScheduleScreen(
                                         val teacher = session.teacherOverride.ifBlank { course.teacher }
 
                                         val isMultiPeriod = span >= 3
-                                        val startClock = bundle.timeSlots.firstOrNull { it.node == startN }?.startTime
-                                        val endClock = bundle.timeSlots.firstOrNull { it.node == endN }?.endTime
+                                        val startClock = if (session.isCustomTime) {
+                                            session.customStartTime
+                                        } else {
+                                            bundle.timeSlots.firstOrNull { it.node == startN }?.startTime
+                                        }
+                                        val endClock = if (session.isCustomTime) {
+                                            session.customEndTime
+                                        } else {
+                                            bundle.timeSlots.firstOrNull { it.node == endN }?.endTime
+                                        }
 
                                         Box(
                                             modifier = Modifier
@@ -635,7 +707,24 @@ fun WeekScheduleScreen(
                                                 Column(
                                                     verticalArrangement = Arrangement.spacedBy(if (isMultiPeriod) 3.dp else 1.5.dp)
                                                 ) {
-                                                    if (isMultiPeriod) {
+                                                    if (session.isCustomTime) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(primaryTextBase.copy(alpha = 0.12f))
+                                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = session.timeLabel(),
+                                                                color = primaryTextBase.copy(alpha = 0.85f),
+                                                                fontSize = 8.sp,
+                                                                lineHeight = 9.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    } else if (isMultiPeriod) {
                                                         Box(
                                                             modifier = Modifier
                                                                 .clip(RoundedCornerShape(4.dp))
@@ -810,375 +899,4 @@ fun WeekScheduleScreen(
             }
         )
     }
-}
-
-private data class OverlappingCourseItem(
-    val course: Course,
-    val session: CourseSession,
-    val resolvedColorHex: String,
-    val isCurrentWeek: Boolean,
-    val pageWeek: Int
-)
-
-/** 拾光同款「重叠课程列表」底部抽屉：支持滑动查看同时间格本周课与未来未开课课程（斜条纹区分） */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun OverlappingCoursesBottomSheet(
-    items: List<OverlappingCourseItem>,
-    timeSlots: List<io.github.openschedule.core.model.TimeSlot>,
-    isDark: Boolean,
-    onDismiss: () -> Unit,
-    onSelectCourse: (OverlappingCourseItem) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val primaryTextBase = if (isDark) Color(0xFFF1F5F9) else Color(0xFF1F2937)
-    val secondaryTextBase = if (isDark) Color(0xFFCBD5E1) else Color(0xFF374151)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = { BottomSheetDefaults.DragHandle() }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "重叠课程列表",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-
-            items.forEach { item ->
-                val rawColor = parseColorSafe(item.resolvedColorHex)
-                val baseBg = if (isDark) darkenForDarkMode(rawColor) else rawColor
-                val startN = item.session.startNode ?: 1
-                val endN = item.session.endNode ?: startN
-                val startTime = timeSlots.firstOrNull { it.node == startN }?.startTime
-                val endTime = timeSlots.firstOrNull { it.node == endN }?.endTime
-                val clockText = if (startTime != null && endTime != null) " ($startTime-$endTime)" else ""
-                val nodeLabel = if (startN == endN) "第${startN}节" else "第${startN}-${endN}节"
-                val futureWeeksHint = if (!item.isCurrentWeek) {
-                    val futureWeeks = item.session.weeks.filter { it > item.pageWeek }
-                    val rangeStr = formatCompactWeeks(futureWeeks)
-                    if (rangeStr.isNotEmpty()) " · 第${rangeStr}周" else ""
-                } else {
-                    ""
-                }
-                val teacher = item.session.teacherOverride.ifBlank { item.course.teacher }
-
-                Surface(
-                    onClick = { onSelectCourse(item) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (item.isCurrentWeek) baseBg else baseBg.copy(alpha = if (isDark) 0.28f else 0.34f),
-                    shadowElevation = if (item.isCurrentWeek) 2.dp else 0.dp
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        // 未开课/非本周课程叠加 45° 柔和斜条纹纹理，直观区分状态
-                        if (!item.isCurrentWeek) {
-                            Canvas(modifier = Modifier.matchParentSize()) {
-                                val stripeStep = 12.dp.toPx()
-                                val stripeWidth = 4.dp.toPx()
-                                val stripeColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.55f)
-                                val span = size.width + size.height
-                                var x = -size.height
-                                while (x < span) {
-                                    drawLine(
-                                        color = stripeColor,
-                                        start = Offset(x, size.height),
-                                        end = Offset(x + size.height, 0f),
-                                        strokeWidth = stripeWidth
-                                    )
-                                    x += stripeStep
-                                }
-                            }
-                        }
-
-                        val titleAlpha = if (item.isCurrentWeek) 1f else 0.58f
-                        val bodyAlpha = if (item.isCurrentWeek) 0.88f else 0.52f
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = item.course.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryTextBase.copy(alpha = titleAlpha),
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!item.isCurrentWeek) {
-                                    Text(
-                                        text = "未开课",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = primaryTextBase.copy(alpha = 0.55f)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "时间：$nodeLabel$clockText$futureWeeksHint",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = secondaryTextBase.copy(alpha = bodyAlpha)
-                            )
-                            if (item.session.location.isNotBlank()) {
-                                Text(
-                                    text = "地点：${item.session.location}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryTextBase.copy(alpha = bodyAlpha)
-                                )
-                            }
-                            if (teacher.isNotBlank()) {
-                                Text(
-                                    text = "老师：$teacher",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryTextBase.copy(alpha = bodyAlpha)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatCompactWeeks(weeks: List<Int>): String {
-    if (weeks.isEmpty()) return ""
-    val sorted = weeks.distinct().sorted()
-    val ranges = mutableListOf<String>()
-    var start = sorted.first()
-    var prev = start
-    for (i in 1 until sorted.size) {
-        val cur = sorted[i]
-        if (cur == prev + 1) {
-            prev = cur
-        } else {
-            ranges += if (start == prev) "$start" else "$start-$prev"
-            start = cur
-            prev = cur
-        }
-    }
-    ranges += if (start == prev) "$start" else "$start-$prev"
-    return ranges.joinToString(",")
-}
-
-/** 今日课表视图（完整联动放假停课与调休补课） */
-@Composable
-fun TodayScheduleScreen(
-    bundle: ScheduleBundle?,
-    selectedWeek: Int
-) {
-    val today = LocalDate.now()
-    val todayDayOfWeek = today.dayOfWeek.value
-    val resolvedDay = remember(bundle, today) {
-        bundle?.let { ScheduleDateResolver.resolveDay(it, today) }
-    }
-    val todayItems = remember(bundle, today) {
-        bundle?.let { ScheduleDateResolver.activeSessionsForDate(it, today) }.orEmpty()
-    }
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp)
-    ) {
-        val currentWeek = resolvedDay?.effectiveWeek ?: selectedWeek
-        Text(
-            text = "今日课表 · 第 $currentWeek 周 ${WeekUtils.dayOfWeekName(todayDayOfWeek)}",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        resolvedDay?.detailLabel?.let { detail ->
-            Spacer(modifier = Modifier.height(8.dp))
-            val isHoliday = resolvedDay.isHoliday
-            val bannerBg = if (isHoliday) {
-                if (isDark) Color(0xFF450A0A) else Color(0xFFFEE2E2)
-            } else {
-                if (isDark) Color(0xFF172554) else Color(0xFFDBEAFE)
-            }
-            val bannerFg = if (isHoliday) {
-                if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
-            } else {
-                if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
-            }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = bannerBg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = bannerFg,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        if (todayItems.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val emptyText = if (resolvedDay?.isHoliday == true) {
-                    "今日放假停课，好好休息吧"
-                } else {
-                    "今天没有安排课程，好好休息或自主学习吧"
-                }
-                Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(todayItems) { item ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                text = item.course.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${item.session.timeLabel()}（${item.startTimeStr}-${item.endTimeStr}）· ${item.location.ifBlank { "未设地点" }}" +
-                                    if (item.teacher.isNotBlank()) " · ${item.teacher}" else "",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                text = WeekUtils.formatWeeks(item.session.weeks),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 全局课程管理页 */
-@Composable
-fun CourseListScreen(
-    bundle: ScheduleBundle?,
-    onSaveCourse: (Course) -> Unit,
-    onDeleteCourse: (Long) -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    var editingCourse by remember { mutableStateOf<Course?>(null) }
-
-    val courses = remember(bundle, query) {
-        bundle?.courses.orEmpty().filter {
-            query.isBlank() || it.name.contains(query, ignoreCase = true) || it.teacher.contains(query, ignoreCase = true)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp)
-    ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("搜索课程名或教师") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "共 ${courses.size} 门课程",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(courses, key = { it.id }) { course ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { editingCourse = course }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(course.name, fontWeight = FontWeight.Bold)
-                            val summary = course.sessions.joinToString(" | ") { s ->
-                                "${WeekUtils.dayOfWeekName(s.dayOfWeek)} ${s.timeLabel()} ${WeekUtils.formatWeeks(s.weeks)}"
-                            }
-                            Text(
-                                text = summary.ifBlank { "无排课时间" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { onDeleteCourse(course.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "删除课程")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    editingCourse?.let { target ->
-        CourseEditFullScreenDialog(
-            initial = target,
-            defaultColorHex = target.colorHex,
-            totalWeeks = bundle?.schedule?.totalWeeks ?: 20,
-            maxNodes = bundle?.schedule?.maxNodesPerDay ?: 12,
-            onDismiss = { editingCourse = null },
-            onSave = {
-                onSaveCourse(it)
-                editingCourse = null
-            },
-            onDelete = {
-                onDeleteCourse(target.id)
-                editingCourse = null
-            }
-        )
-    }
-}
-
-internal fun parseColorSafe(hex: String): Color {
-    return runCatching {
-        Color(android.graphics.Color.parseColor(hex))
-    }.getOrDefault(Color(0xFFFFCC99))
-}
-
-internal fun darkenForDarkMode(color: Color): Color {
-    return Color(
-        red = (color.red * 0.42f).coerceIn(0f, 1f),
-        green = (color.green * 0.42f).coerceIn(0f, 1f),
-        blue = (color.blue * 0.42f).coerceIn(0f, 1f),
-        alpha = 0.94f
-    )
 }

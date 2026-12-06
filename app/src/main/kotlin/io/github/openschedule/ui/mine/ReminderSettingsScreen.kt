@@ -144,32 +144,20 @@ internal fun ReminderSettingsScreen(
         pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    var pendingToggleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         permissionRefreshTick += 1
-        if (granted) {
-            pendingToggleAction?.invoke()
-        } else {
-            onShowMessage("未授予通知权限，请点击上方「通知权限」前往系统设置开启")
+        if (!granted) {
+            onShowMessage("未授予通知权限，可点击下方「通知权限」直达系统设置开启")
         }
-        pendingToggleAction = null
     }
 
-    fun ensureNotificationThen(action: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                pendingToggleAction = action
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
+    fun saveAndHintIfNoPermission(updated: ReminderSettings, enableFeature: Boolean) {
+        onUpdateSettings(updated)
+        if (enableFeature && !notificationGranted) {
+            onShowMessage("已保存提醒开关；请点击上方「通知权限」前往系统设置开启，否则到点无法响铃")
         }
-        action()
     }
 
     Scaffold(
@@ -192,279 +180,327 @@ internal fun ReminderSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. 系统权限与准时保活自检卡片
-            SectionTitle("权限与准时保障")
+            // 0. 闹钟通知总开关（由用户完全自主决定是否需要任何提醒通知）
+            SectionTitle("闹钟通知总开关")
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Column {
-                    PermissionCheckRow(
-                        icon = Icons.Default.Notifications,
-                        title = "通知权限",
-                        subtitle = if (notificationGranted) "已允许发送上课通知" else "未开启，点击去授权通知",
-                        granted = notificationGranted,
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                openNotificationSettings(context)
-                            }
-                        }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    PermissionCheckRow(
-                        icon = Icons.Default.Alarm,
-                        title = "精确闹钟权限",
-                        subtitle = if (exactAlarmGranted) "已开启，提醒准时送达无延迟" else "未开启可能导致提醒延迟 5~15 分钟，点击去开启",
-                        granted = exactAlarmGranted,
-                        onClick = { openExactAlarmSettings(context) }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    PermissionCheckRow(
-                        icon = Icons.Default.BatteryChargingFull,
-                        title = "后台电池策略",
-                        subtitle = if (batteryUnrestricted) "已设为无限制，息屏不易被系统拦截" else "建议设为「无限制」以防国产系统清理后台闹钟",
-                        granted = batteryUnrestricted,
-                        onClick = { openBatterySettings(context) }
-                    )
-                }
-            }
-
-            // 2. 单节课前提醒主开关
-            SectionTitle("课前单节提醒")
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column {
-                    SwitchSettingRow(
-                        title = "开启课前提醒",
-                        subtitle = "纯本地离线调度，触发后自动滚动续排未来 7 天且重启自动恢复",
-                        checked = settings.enabled,
-                        onCheckedChange = { enable ->
-                            if (enable) {
-                                ensureNotificationThen { onUpdateSettings(settings.copy(enabled = true)) }
-                            } else {
-                                onUpdateSettings(settings.copy(enabled = false))
-                            }
-                        }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SwitchSettingRow(
-                        title = "仅提醒本周课程",
-                        subtitle = "严格按单双周与起止周过滤，不误报非本周课程",
-                        checked = settings.onlyCurrentWeek,
-                        onCheckedChange = { onUpdateSettings(settings.copy(onlyCurrentWeek = it)) }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SwitchSettingRow(
-                        title = "跳过周末提醒",
-                        subtitle = "周六、周日免打扰（不影响周一至周五课程提醒）",
-                        checked = settings.skipWeekend,
-                        onCheckedChange = { onUpdateSettings(settings.copy(skipWeekend = it)) }
-                    )
-                }
-            }
-
-            // 3. 提前提醒时间
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "提前提醒时间（当前：提前 ${settings.minutesBefore} 分钟）",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(5, 10, 15, 20, 30, 45).forEach { minutes ->
-                            FilterChip(
-                                selected = settings.minutesBefore == minutes,
-                                onClick = {
-                                    customMinutesText = minutes.toString()
-                                    onUpdateSettings(settings.copy(minutesBefore = minutes))
-                                },
-                                label = { Text("${minutes}分钟") }
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = customMinutesText,
-                            onValueChange = { text ->
-                                if (text.all { it.isDigit() } && text.length <= 3) {
-                                    customMinutesText = text
-                                }
-                            },
-                            label = { Text("自定义提前分钟数 (1-120)") },
-                            suffix = { Text("分钟") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = {
-                                val parsed = customMinutesText.toIntOrNull()?.coerceIn(1, 120) ?: 15
-                                customMinutesText = parsed.toString()
-                                onUpdateSettings(settings.copy(minutesBefore = parsed))
-                            }
+                SwitchSettingRow(
+                    title = "启用闹钟通知提醒",
+                    subtitle = if (settings.masterNotificationEnabled) {
+                        "已开启，将按下方设置排期课前提醒、每日播报与待办闹钟"
+                    } else {
+                        "已关闭，零打扰模式（不排期任何闹钟通知，不影响桌面小组件刷新）"
+                    },
+                    checked = settings.masterNotificationEnabled,
+                    onCheckedChange = { enable ->
+                        onUpdateSettings(settings.copy(masterNotificationEnabled = enable))
+                        if (enable &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
                         ) {
-                            Text("应用")
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
-                }
+                )
             }
 
-            // 4. 每日早晚课表汇总播报
-            SectionTitle("每日课表汇总")
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column {
-                    SummaryScheduleRow(
-                        icon = Icons.Default.WbSunny,
-                        title = "今日课程早间播报",
-                        subtitle = "每天 ${settings.morningSummaryTime} 汇总当天全部课程与首节教室（无课不打扰）",
-                        timeText = settings.morningSummaryTime,
-                        checked = settings.morningSummaryEnabled,
-                        onToggle = { enable ->
-                            if (enable) {
-                                ensureNotificationThen { onUpdateSettings(settings.copy(morningSummaryEnabled = true)) }
-                            } else {
-                                onUpdateSettings(settings.copy(morningSummaryEnabled = false))
-                            }
-                        },
-                        onClickTime = { editingSummaryTimeTarget = "morning" }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    SummaryScheduleRow(
-                        icon = Icons.Default.Bedtime,
-                        title = "明日课程晚间预告",
-                        subtitle = "每晚 ${settings.eveningPreviewTime} 预告次日课程与早八提醒（次日无课不打扰）",
-                        timeText = settings.eveningPreviewTime,
-                        checked = settings.eveningPreviewEnabled,
-                        onToggle = { enable ->
-                            if (enable) {
-                                ensureNotificationThen { onUpdateSettings(settings.copy(eveningPreviewEnabled = true)) }
-                            } else {
-                                onUpdateSettings(settings.copy(eveningPreviewEnabled = false))
-                            }
-                        },
-                        onClickTime = { editingSummaryTimeTarget = "evening" }
-                    )
-                }
-            }
-
-            // 5. 提醒样式选择
-            SectionTitle("提醒提示样式")
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            if (!settings.masterNotificationEnabled) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ReminderAlertStyle.entries.forEach { style ->
-                            FilterChip(
-                                selected = settings.alertStyle == style,
-                                onClick = { onUpdateSettings(settings.copy(alertStyle = style)) },
-                                label = { Text(style.label, fontSize = 12.sp, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "每种提示样式使用独立通知渠道，切换后立即生效。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // 6. 即将触发的提醒队列预览（未来 7 天）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                SectionTitle("即将提醒预览（未来 7 天）")
-                TextButton(onClick = onRefreshReminders) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("校准排期")
-                }
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                if (upcomingReminders.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled) {
-                                "未来 7 天内暂无需要提醒的课程"
-                            } else {
-                                "尚未开启任何提醒，开启后将在此展示接下来的排期"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "当前无需开启通知与闹钟权限",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "如果你平时只需要看课表和桌面小组件，保持关闭即可，应用不会在后台注册任何提醒闹钟。需要课前提醒、早晚播报或待办到期提醒时，随时打开上方总开关即可按需配置。",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                        upcomingReminders.forEachIndexed { idx, item ->
-                            UpcomingReminderItemRow(item)
-                            if (idx < upcomingReminders.lastIndex) {
-                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            } else {
+                // 1. 系统权限与准时保活自检卡片
+                SectionTitle("权限与准时保障")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column {
+                        PermissionCheckRow(
+                            icon = Icons.Default.Notifications,
+                            title = "通知权限",
+                            subtitle = if (notificationGranted) "已允许发送上课与待办通知" else "未开启，点击直达系统设置开启",
+                            granted = notificationGranted,
+                            onClick = {
+                                if (!openNotificationSettings(context)) {
+                                    onShowMessage("无法自动打开系统设置，请前往系统「设置 → 应用 → 简时课表 → 通知」开启")
+                                }
+                            }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        PermissionCheckRow(
+                            icon = Icons.Default.Alarm,
+                            title = "精确闹钟权限",
+                            subtitle = if (exactAlarmGranted) "已开启，提醒准时送达无延迟" else "未开启可能导致提醒延迟 5~15 分钟，点击去开启",
+                            granted = exactAlarmGranted,
+                            onClick = {
+                                if (!openExactAlarmSettings(context)) {
+                                    onShowMessage("无法自动打开闹钟权限页，请在系统应用详情中放行「闹钟和提醒」")
+                                }
+                            }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        PermissionCheckRow(
+                            icon = Icons.Default.BatteryChargingFull,
+                            title = "后台电池策略",
+                            subtitle = if (batteryUnrestricted) "已设为无限制，息屏不易被系统拦截" else "建议设为「无限制」以防国产系统清理后台闹钟",
+                            granted = batteryUnrestricted,
+                            onClick = { openBatterySettings(context) }
+                        )
+                    }
+                }
+
+                // 2. 单节课前提醒主开关
+                SectionTitle("课前单节提醒")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column {
+                        SwitchSettingRow(
+                            title = "开启课前提醒",
+                            subtitle = "纯本地离线调度，触发后自动滚动续排未来 7 天且重启自动恢复",
+                            checked = settings.enabled,
+                            onCheckedChange = { enable ->
+                                saveAndHintIfNoPermission(settings.copy(enabled = enable), enable)
+                            }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SwitchSettingRow(
+                            title = "仅提醒本周课程",
+                            subtitle = "严格按单双周与起止周过滤，不误报非本周课程",
+                            checked = settings.onlyCurrentWeek,
+                            onCheckedChange = { onUpdateSettings(settings.copy(onlyCurrentWeek = it)) }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SwitchSettingRow(
+                            title = "跳过周末提醒",
+                            subtitle = "周六、周日免打扰（不影响周一至周五课程提醒）",
+                            checked = settings.skipWeekend,
+                            onCheckedChange = { onUpdateSettings(settings.copy(skipWeekend = it)) }
+                        )
+                    }
+                }
+
+                // 3. 提前提醒时间
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "提前提醒时间（当前：提前 ${settings.minutesBefore} 分钟）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(5, 10, 15, 20, 30, 45).forEach { minutes ->
+                                FilterChip(
+                                    selected = settings.minutesBefore == minutes,
+                                    onClick = {
+                                        customMinutesText = minutes.toString()
+                                        onUpdateSettings(settings.copy(minutesBefore = minutes))
+                                    },
+                                    label = { Text("${minutes}分钟") }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customMinutesText,
+                                onValueChange = { text ->
+                                    if (text.all { it.isDigit() } && text.length <= 3) {
+                                        customMinutesText = text
+                                    }
+                                },
+                                label = { Text("自定义提前分钟数 (1-120)") },
+                                suffix = { Text("分钟") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                shape = RoundedCornerShape(12.dp),
+                                onClick = {
+                                    val parsed = customMinutesText.toIntOrNull()?.coerceIn(1, 120) ?: 15
+                                    customMinutesText = parsed.toString()
+                                    onUpdateSettings(settings.copy(minutesBefore = parsed))
+                                }
+                            ) {
+                                Text("应用")
                             }
                         }
                     }
                 }
-            }
 
-            // 7. 测试通知按钮
-            OutlinedButton(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                onClick = onSendTestReminder
-            ) {
-                Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("发送一条测试提醒（按当前样式）")
+                // 4. 每日早晚课表汇总播报
+                SectionTitle("每日课表汇总")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column {
+                        SummaryScheduleRow(
+                            icon = Icons.Default.WbSunny,
+                            title = "今日课程早间播报",
+                            subtitle = "每天 ${settings.morningSummaryTime} 汇总当天全部课程与首节教室（无课不打扰）",
+                            timeText = settings.morningSummaryTime,
+                            checked = settings.morningSummaryEnabled,
+                            onToggle = { enable ->
+                                saveAndHintIfNoPermission(settings.copy(morningSummaryEnabled = enable), enable)
+                            },
+                            onClickTime = { editingSummaryTimeTarget = "morning" }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SummaryScheduleRow(
+                            icon = Icons.Default.Bedtime,
+                            title = "明日课程晚间预告",
+                            subtitle = "每晚 ${settings.eveningPreviewTime} 预告次日课程与早八提醒（次日无课不打扰）",
+                            timeText = settings.eveningPreviewTime,
+                            checked = settings.eveningPreviewEnabled,
+                            onToggle = { enable ->
+                                saveAndHintIfNoPermission(settings.copy(eveningPreviewEnabled = enable), enable)
+                            },
+                            onClickTime = { editingSummaryTimeTarget = "evening" }
+                        )
+                    }
+                }
+
+                // 5. 提醒样式选择
+                SectionTitle("提醒提示样式")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReminderAlertStyle.entries.forEach { style ->
+                                FilterChip(
+                                    selected = settings.alertStyle == style,
+                                    onClick = { onUpdateSettings(settings.copy(alertStyle = style)) },
+                                    label = { Text(style.label, fontSize = 12.sp, maxLines = 1) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "每种提示样式使用独立通知渠道，切换后立即生效。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // 6. 即将触发的提醒队列预览（未来 7 天）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    SectionTitle("即将提醒预览（未来 7 天）")
+                    TextButton(onClick = onRefreshReminders) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("校准排期")
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    if (upcomingReminders.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled) {
+                                    "未来 7 天内暂无需要提醒的课程"
+                                } else {
+                                    "尚未开启课前提醒或每日播报，开启后将在此展示接下来的排期"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                            upcomingReminders.forEachIndexed { idx, item ->
+                                UpcomingReminderItemRow(item)
+                                if (idx < upcomingReminders.lastIndex) {
+                                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 7. 测试通知按钮
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        if (!notificationGranted) {
+                            onShowMessage("尚未授予通知权限，请先点击上方「通知权限」前往系统设置开启")
+                        } else {
+                            onSendTestReminder()
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("发送一条测试提醒（按当前样式）")
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -753,38 +789,61 @@ private fun SummaryTimePickerDialog(
     )
 }
 
-private fun openNotificationSettings(context: Context) {
-    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+private fun launchSettingsWithFallback(context: Context, vararg intents: Intent): Boolean {
+    val isActivity = context is android.app.Activity
+    for (intent in intents) {
+        if (!isActivity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-    } else {
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-        }
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (launched) return true
     }
-    runCatching { context.startActivity(intent) }
+    return false
 }
 
-private fun openExactAlarmSettings(context: Context) {
-    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-        }
-    } else {
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-        }
+private fun appDetailsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
     }
-    runCatching { context.startActivity(intent) }
+
+private fun openNotificationSettings(context: Context): Boolean {
+    val candidates = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            add(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    putExtra("app_package", context.packageName)
+                    putExtra("app_uid", context.applicationInfo.uid)
+                }
+            )
+        }
+        add(appDetailsIntent(context))
+    }
+    return launchSettingsWithFallback(context, *candidates.toTypedArray())
+}
+
+private fun openExactAlarmSettings(context: Context): Boolean {
+    val candidates = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            add(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+            )
+            add(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+        }
+        add(appDetailsIntent(context))
+    }
+    return launchSettingsWithFallback(context, *candidates.toTypedArray())
 }
 
 private fun openBatterySettings(context: Context) {
-    val primary = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-        data = Uri.fromParts("package", context.packageName, null)
-    }
-    runCatching { context.startActivity(primary) }.onFailure {
-        runCatching { context.startActivity(fallback) }
-    }
+    launchSettingsWithFallback(
+        context,
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        appDetailsIntent(context)
+    )
 }

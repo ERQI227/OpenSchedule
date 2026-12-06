@@ -179,4 +179,55 @@ object ScheduleDateResolver {
         }
         return result.sortedWith(compareBy<ResolvedCourseSession> { it.startTime }.thenBy { it.course.name })
     }
+
+    /**
+     * 将任意排课条目（标准节次或自定义 HH:mm-HH:mm）换算到周课表网格的视觉起止节次（1..maxNodes），
+     * 让自定义时间课程在周课表网格、重叠抽屉与导出长图中均能精准落位、不再隐身。
+     */
+    fun resolveVisualNodeRange(
+        session: CourseSession,
+        timeSlots: List<TimeSlot>,
+        maxNodes: Int
+    ): IntRange {
+        val safeMax = maxNodes.coerceAtLeast(1)
+        if (!session.isCustomTime) {
+            val s = (session.startNode ?: 1).coerceIn(1, safeMax)
+            val e = (session.endNode ?: s).coerceIn(s, safeMax)
+            return s..e
+        }
+
+        val customStart = session.customStartTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+        val customEnd = session.customEndTime?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+        if (customStart == null || customEnd == null || !customStart.isBefore(customEnd)) {
+            return 1..1
+        }
+
+        val parsedSlots = timeSlots
+            .filter { it.node in 1..safeMax }
+            .sortedBy { it.node }
+            .mapNotNull { slot ->
+                val st = runCatching { LocalTime.parse(slot.startTime) }.getOrNull() ?: return@mapNotNull null
+                val et = runCatching { LocalTime.parse(slot.endTime) }.getOrNull() ?: return@mapNotNull null
+                Triple(slot.node, st, et)
+            }
+        if (parsedSlots.isEmpty()) return 1..1
+
+        // 1. 优先匹配所有与 [customStart, customEnd] 有时间交集的节次
+        val overlappingNodes = parsedSlots.filter { (_, st, et) ->
+            st.isBefore(customEnd) && et.isAfter(customStart)
+        }.map { it.first }
+        if (overlappingNodes.isNotEmpty()) {
+            return overlappingNodes.first()..overlappingNodes.last()
+        }
+
+        // 2. 若落在课间/午休/晚间越界，按最近节次吸附，并根据时长推算跨节数
+        val nearest = parsedSlots.minByOrNull { (_, st, _) ->
+            kotlin.math.abs(ChronoUnit.MINUTES.between(st, customStart))
+        } ?: return 1..1
+        val durationMin = ChronoUnit.MINUTES.between(customStart, customEnd).coerceAtLeast(30)
+        val estimatedSpan = ((durationMin + 25) / 50).toInt().coerceAtLeast(1)
+        val startNode = nearest.first.coerceIn(1, safeMax)
+        val endNode = (startNode + estimatedSpan - 1).coerceIn(startNode, safeMax)
+        return startNode..endNode
+    }
 }

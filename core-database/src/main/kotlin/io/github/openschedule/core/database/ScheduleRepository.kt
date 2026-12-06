@@ -48,6 +48,9 @@ class ScheduleRepository(private val database: AppDatabase) {
     fun observeCampusItems(): Flow<List<CampusItem>> =
         campusItemDao.observeAll().map { list -> list.map { it.toDomain() } }
 
+    suspend fun getAllCampusItemsOnce(): List<CampusItem> =
+        campusItemDao.getAllOnce().map { it.toDomain() }
+
     suspend fun getActiveRemindableCampusItemsOnce(): List<CampusItem> =
         campusItemDao.getActiveRemindableOnce().map { it.toDomain() }
 
@@ -252,7 +255,7 @@ class ScheduleRepository(private val database: AppDatabase) {
         strategy: ImportStrategy
     ): Pair<Long, Int> {
         return database.withTransaction {
-            when (strategy) {
+            val result = when (strategy) {
                 ImportStrategy.NEW_SCHEDULE -> {
                     dao.clearCurrentFlags()
                     val newId = dao.insertSchedule(
@@ -350,10 +353,39 @@ class ScheduleRepository(private val database: AppDatabase) {
                             dao.insertSessions(freshSessions.map { it.toEntity(newCourseId) })
                         }
                     }
+                    // 合并缺失日期的调休规则（保留已有同日规则）
+                    if (bundle.adjustments.isNotEmpty()) {
+                        val existingAdjDates = existingBundle.adjustments.map { it.date.trim() }.toSet()
+                        val freshAdjustments = bundle.adjustments
+                            .filterNot { it.date.trim() in existingAdjDates }
+                            .map { it.toEntity(targetId) }
+                        if (freshAdjustments.isNotEmpty()) {
+                            dao.upsertAdjustments(freshAdjustments)
+                        }
+                    }
                     targetId to skipped
                 }
             }
+
+            // 同步恢复备份中的待办/课表异动/通知原文（按内容指纹无损去重，绝不删除现有记录）
+            if (bundle.campusItems.isNotEmpty()) {
+                val existingItemFingerprints = campusItemDao.getAllOnce()
+                    .map { campusItemFingerprint(it.toDomain()) }
+                    .toMutableSet()
+                val freshItems = bundle.campusItems.filter { incoming ->
+                    existingItemFingerprints.add(campusItemFingerprint(incoming))
+                }.map { it.copy(id = 0L).toEntity() }
+                if (freshItems.isNotEmpty()) {
+                    campusItemDao.insertAll(freshItems)
+                }
+            }
+
+            result
         }
+    }
+
+    private fun campusItemFingerprint(item: CampusItem): String {
+        return "${item.category.name}|${item.title.trim()}|${item.courseName.trim()}|${item.dueAtMillis ?: -1L}|${item.content.trim()}"
     }
 
     private suspend fun insertCoursesWithSessions(scheduleId: Long, courses: List<Course>) {

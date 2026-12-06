@@ -262,8 +262,7 @@ object ScheduleImageExporter {
             val dayCourses = bundle.courses.flatMap { course ->
                 course.sessions
                     .filter { s ->
-                        !s.isCustomTime &&
-                            s.dayOfWeek == resolved.effectiveDayOfWeek &&
+                        s.dayOfWeek == resolved.effectiveDayOfWeek &&
                             s.isActiveInWeek(resolved.effectiveWeek)
                     }
                     .map { s -> course to s }
@@ -271,8 +270,9 @@ object ScheduleImageExporter {
 
             val colLeft = gridLeft + nodeColWidth + idx * dayColWidth
             dayCourses.forEach { (course, session) ->
-                val startN = (session.startNode ?: 1).coerceIn(1, maxNodes)
-                val endN = (session.endNode ?: startN).coerceIn(startN, maxNodes)
+                val visualRange = ScheduleDateResolver.resolveVisualNodeRange(session, bundle.timeSlots, maxNodes)
+                val startN = visualRange.first
+                val endN = visualRange.last
                 val span = (endN - startN + 1).coerceAtLeast(1)
 
                 val cardRect = RectF(
@@ -306,7 +306,11 @@ object ScheduleImageExporter {
 
                 val teacher = session.teacherOverride.ifBlank { course.teacher }.trim()
                 val detailBody = buildString {
-                    if (session.location.isNotBlank()) append("@${session.location.trim()}")
+                    if (session.isCustomTime) append(session.timeLabel())
+                    if (session.location.isNotBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append("@${session.location.trim()}")
+                    }
                     if (teacher.isNotBlank()) {
                         if (isNotEmpty()) append("\n")
                         append(teacher)

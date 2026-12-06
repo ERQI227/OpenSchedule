@@ -60,16 +60,20 @@ jobs:
           keyPassword=$KEY_PWD
           EOF
 
-      - name: Run full unit tests & build Release APKs
+      - name: Run full unit & Room migration tests
         if: steps.secrets.outputs.ready == 'true'
         run: >
           gradle
           :core-model:test
           :feature-import-export:test
           :feature-ocr:test
-          :app:testReleaseUnitTest
-          :app:assembleRelease
+          :core-database:testDebugUnitTest
+          :app:testDebugUnitTest
           --console=plain
+
+      - name: Build signed Release APKs
+        if: steps.secrets.outputs.ready == 'true'
+        run: gradle :app:assembleRelease --console=plain
 
       - name: Verify APK versionName, signature and generate SHA-256
         if: steps.secrets.outputs.ready == 'true'
@@ -123,10 +127,13 @@ jobs:
             echo '```'
           } > "$NOTES_FILE"
 
+          ARM64_OUT="dist/OpenSchedule-${TAG}-arm64-v8a-release.apk"
+          UNIV_OUT="dist/OpenSchedule-${TAG}-universal-release.apk"
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.apk dist/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" "$ARM64_OUT" "$UNIV_OUT" dist/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" dist/*.apk dist/SHA256SUMS.txt \
+            gh release create "$TAG" "$ARM64_OUT" "$UNIV_OUT" dist/SHA256SUMS.txt \
               --title "简时课表 ${TAG}" \
               --notes-file "$NOTES_FILE"
           fi
