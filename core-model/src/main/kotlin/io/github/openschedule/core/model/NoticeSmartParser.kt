@@ -29,16 +29,23 @@ data class ParsedNoticeDraft(
  */
 object NoticeSmartParser {
 
-    private val scheduleChangeKeywords = listOf(
-        "调课", "停课", "补课", "换教室", "更换教室", "教室改为", "教室调整",
-        "地点改为", "地点调整", "改到", "改至", "调至", "临时调整", "上课地点变更为",
-        "上课时间调整", "提前至", "推迟至", "顺延至"
+    /** 必须明确命中课表/教室/上课调整语境，避免“手机调至静音”等日常用语误判为课表异动 */
+    private val scheduleChangePatterns = listOf(
+        Regex("调课|停课|补课|换教室|更换教室"),
+        Regex("(?:上课)?(?:教室|地点|时间|节次)\\s*(?:改为|改至|变更为|调整为|换到|换至|调至|推迟至|提前至|顺延至)"),
+        Regex("(?:本周|下周|明天|今天|周[一二三四五六日天]).{0,10}(?:课|实验课|体育课).{0,10}(?:改到|改至|调至|换到|暂停|取消)")
     )
 
     private val todoKeywords = listOf(
         "作业", "实验报告", "实验", "提交", "截止", "DDL", "ddl", "测验", "考试",
         "签到", "论文", "大作业", "章节测试", "随堂测试", "打卡", "问卷", "报名",
-        "汇报", "答辩", "任务点", "学习通"
+        "汇报", "答辩", "任务点", "学习通", "活动时间", "到场", "准时入座",
+        "观看", "班会", "开会", "讲座", "集合", "培训", "面试"
+    )
+
+    private val nonCourseBookPrefixes = listOf(
+        "影片", "电影", "纪录片", "视频", "短片", "话剧", "书籍", "图书",
+        "小说", "文章", "文件", "条例", "办法", "方案", "通知", "指南", "报告"
     )
 
     /** 解析单条通知文本（供粘贴提取弹窗实时预览与一键入库） */
@@ -89,12 +96,12 @@ object NoticeSmartParser {
 
     private fun detectCategory(text: String): CampusItemCategory {
         val lower = text.lowercase()
-        val hasChange = scheduleChangeKeywords.any { lower.contains(it.lowercase()) }
+        val hasChange = scheduleChangePatterns.any { it.containsMatchIn(text) }
         val hasTodo = todoKeywords.any { lower.contains(it.lowercase()) }
         return when {
             hasChange && !text.contains("作业") && !text.contains("实验报告") && !text.contains("提交") ->
                 CampusItemCategory.SCHEDULE_CHANGE
-            hasChange && (text.contains("教室") || text.contains("停课") || text.contains("调课") || text.contains("补课")) ->
+            hasChange && (text.contains("调课") || text.contains("停课") || text.contains("补课") || text.contains("换教室")) ->
                 CampusItemCategory.SCHEDULE_CHANGE
             hasTodo -> CampusItemCategory.TODO
             else -> CampusItemCategory.NOTICE
@@ -123,16 +130,30 @@ object NoticeSmartParser {
         val labelMatch = Regex("(?:课程|科目|班级)[名称]*\\s*[：:]\\s*([^\\n，。；;]{2,24})").find(text)
         if (labelMatch != null) return labelMatch.groupValues[1].trim()
 
-        // 模式 2：《课程名》或【课程名】
-        val bookMatch = Regex("《([^》\\n]{2,22})》").find(text)
-        if (bookMatch != null) return bookMatch.groupValues[1].trim()
+        // 模式 2：《课程名》（跳过前面紧跟“影片/电影/书籍/条例”等非课程书名号）
+        for (bookMatch in Regex("《([^》\\n]{2,22})》").findAll(text)) {
+            val startIdx = (bookMatch.range.first - 6).coerceAtLeast(0)
+            val prefix = text.substring(startIdx, bookMatch.range.first)
+            if (nonCourseBookPrefixes.none { prefix.contains(it) }) {
+                return bookMatch.groupValues[1].trim()
+            }
+        }
 
+        // 模式 3：【课程名/组织名】
         val bracketMatch = Regex("【([^】\\n]{2,20})】").find(text)
         if (bracketMatch != null) {
             val candidate = bracketMatch.groupValues[1].trim()
-            if (candidate !in setOf("通知", "重要通知", "作业通知", "调课通知", "学习通", "紧急", "提醒", "教务通知")) {
+            if (candidate !in setOf("通知", "重要通知", "作业通知", "调课通知", "学习通", "紧急", "提醒", "教务通知", "活动通知")) {
                 return candidate
             }
+        }
+
+        // 模式 4：群通知开头称呼，如「青马班全体学员：」「计科2301班全体同学：」-> 提取组织名「青马班」
+        val firstNonEmpty = text.lines().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        val audienceMatch = Regex("^([\\u4e00-\\u9fa5A-Za-z0-9]{2,14}?)(?:全体学员|全体成员|全体同学|各位同学|各位学员)\\s*[：:]?$")
+            .find(firstNonEmpty)
+        if (audienceMatch != null) {
+            return audienceMatch.groupValues[1].trim()
         }
         return ""
     }
@@ -155,8 +176,8 @@ object NoticeSmartParser {
             return LocalTime.of(hour, minute)
         }
 
-        // 优先截取“截止/之前/前提交/于”后面的上下文，降低误命中发布时间的概率
-        val deadlineAnchor = Regex("(?:截止|截稿|提交时间|截止时间|截至|DDL|ddl|改至|改到|调至|补课时间)[^\\n]{0,48}")
+        // 优先截取“活动时间/截止/之前/前提交/于”后面的上下文，降低误命中发布时间的概率
+        val deadlineAnchor = Regex("(?:活动时间|上课时间|会议时间|开始时间|截止时间|提交时间|截止|截稿|截至|DDL|ddl|改至|改到|调至|补课时间)[^\\n]{0,48}")
             .find(text)?.value
         val searchOrder = listOfNotNull(deadlineAnchor, text)
 
@@ -243,7 +264,7 @@ object NoticeSmartParser {
 
     private fun extractLocationHint(text: String): String? {
         val patterns = listOf(
-            Regex("(?:教室|地点|实训室|机房)(?:改为|改至|变更为|调整为|换到|换至|调至|[：:])\\s*([\\u4e00-\\u9fa5A-Za-z0-9\\-（）()]{2,20})"),
+            Regex("(?:活动地点|上课地点|会议地点|集合地点|考试地点|教室|地点|实训室|机房)(?:改为|改至|变更为|调整为|换到|换至|调至|\\s*[：:])\\s*([\\u4e00-\\u9fa5A-Za-z0-9\\-（）()]{2,24})"),
             Regex("(?:改到|改至|换到|换至|调至)\\s*([\\u4e00-\\u9fa5]{1,8}(?:楼|教|馆|室|中心|校区)[\\u4e00-\\u9fa5A-Za-z0-9\\-]{0,12})")
         )
         for (p in patterns) {
@@ -259,11 +280,16 @@ object NoticeSmartParser {
         category: CampusItemCategory,
         locationHint: String?
     ): String {
-        // 1. 显式标题字段：作业标题/任务名称/主题：xxx
-        Regex("(?:作业标题|作业名称|任务名称|作业|标题|主题)\\s*[：:]\\s*([^\\n，,。；;]{2,36})")
+        // 1. 显式标题字段：活动主题/作业标题/任务名称/主题：xxx
+        Regex("(?:活动主题|活动内容|作业标题|作业名称|任务名称|会议主题|作业|标题|主题)\\s*[：:]\\s*([^\\n，,。；;]{2,36})")
             .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
 
-        // 2. 常见作业名片段：如「第三章作业」「实验报告3」「第4次随堂测验」「期末大作业」
+        // 2. 活动/观影/会议/讲座核心动作短语：如「集中观看红色主题影片《南京照相馆》」「召开年级班会」
+        Regex("(?:集中|统一|组织.{0,12}?|开展|举办|举行|召开|参加)?((?:观看|开展|举办|举行|召开|参加)[^\\n，,。；;]{2,32})")
+            .find(text)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.length in 4..34 }?.let { return it }
+
+        // 3. 常见作业名片段：如「第三章作业」「实验报告3」「第4次随堂测验」「期末大作业」
         Regex("(第?[一二三四五六七八九十0-9]+[章讲次节单元]*\\s*(?:作业|实验报告|实验|测验|测试|习题|练习|打卡|论文)\\s*[0-9一二三四五]*)")
             .find(text)?.groupValues?.getOrNull(1)?.replace(Regex("\\s+"), "")
             ?.takeIf { it.length in 2..28 }?.let { return it }
@@ -272,7 +298,7 @@ object NoticeSmartParser {
             .find(text)?.groupValues?.getOrNull(1)?.trim()
             ?.takeIf { it.length in 2..28 }?.let { return it }
 
-        // 3. 课表异动场景自动概括
+        // 4. 课表异动场景自动概括
         if (category == CampusItemCategory.SCHEDULE_CHANGE) {
             if (!locationHint.isNullOrBlank()) return "上课地点变更为 $locationHint"
             if (text.contains("停课")) return "临时停课通知"
@@ -280,21 +306,23 @@ object NoticeSmartParser {
             if (text.contains("调课")) return "课程调课通知"
         }
 
-        // 4. 回退取第一行有效文本，去掉已提取的课程名和【通知】前缀
-        val firstLine = text.lines()
+        // 5. 回退取第一行非称呼有效文本，去掉已提取的课程名和【通知】前缀
+        val meaningfulLine = text.lines()
             .map { it.trim() }
-            .firstOrNull { it.isNotBlank() }
+            .firstOrNull { line ->
+                line.isNotBlank() && !line.matches(Regex("^.{2,16}(?:全体学员|全体成员|全体同学|各位同学|各位学员)[：:]?$"))
+            }
             .orEmpty()
             .replace(Regex("^【[^】]+】\\s*"), "")
             .let { if (courseName.isNotBlank()) it.removePrefix(courseName).trimStart('：', ':', '-', ' ', '，') else it }
             .trim()
-        return firstLine.ifBlank { text.take(28) }.take(32)
+        return meaningfulLine.ifBlank { text.take(28) }.take(32)
     }
 
     private fun buildContentSummary(text: String, locationHint: String?): String {
         val compact = text.lines().map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n")
-        return if (!locationHint.isNullOrBlank() && !compact.startsWith("变更地点")) {
-            "地点变更：$locationHint\n$compact"
+        return if (!locationHint.isNullOrBlank() && !compact.startsWith("地点：")) {
+            "地点：$locationHint\n$compact"
         } else {
             compact
         }

@@ -66,4 +66,32 @@ class NoticeSmartParserTest {
         assertEquals(CampusItemCategory.NOTICE, draft.category)
         assertEquals("概率论与数理统计", draft.courseName)
     }
+
+    @Test
+    fun `parses campus film activity notice accurately without misclassifying as schedule change`() {
+        val text = """
+            青马班全体学员：
+
+            为深化红色教育，铭记历史、砥砺初心，现组织青马班全体学员集中观看红色主题影片《南京照相馆》，具体安排通知如下：
+
+            活动时间： 今晚（12月6日）19:30
+            活动地点： 8703教室
+
+            ⚠️注意事项：
+            1. 请全体学员提前10分钟到场签到，准时入座，不得迟到、早退。
+            2. 观影期间请将手机调至静音或震动状态，保持会场安静，不随意走动、交头接耳。
+            3. 如有特殊情况无法到场，请提前私信我请假。
+
+            收到请回复@全体成员
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, LocalDateTime.of(2026, 12, 6, 13, 30), zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("青马班", draft.courseName)
+        assertEquals("观看红色主题影片《南京照相馆》", draft.title)
+        assertEquals("8703教室", draft.locationHint)
+        assertNotNull(draft.dueAtMillis)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 6, 19, 30), parsedDt)
+    }
 }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -114,49 +115,50 @@ private data class TodoPalette(
 
 @Composable
 private fun rememberTodoPalette(): TodoPalette {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    return remember(isDark) {
+    val cs = MaterialTheme.colorScheme
+    val isDark = cs.background.luminance() < 0.5f
+    return remember(isDark, cs) {
         if (isDark) {
             TodoPalette(
-                pageBg = Color(0xFF0F172A),
-                cardBg = Color(0xFF1E293B),
+                pageBg = cs.background,
+                cardBg = cs.surface,
                 searchBg = Color(0xFF172235),
-                selectedTabBg = Color(0xFF2D2418),
-                selectedTabBorder = Color(0xFFC89B54),
-                selectedIconBg = Color(0xFFB48136),
-                selectedIconTint = Color(0xFFFFF8EC),
-                unselectedIconBg = Color(0xFF2B3648),
+                selectedTabBg = Color(0xFF263449),
+                selectedTabBorder = Color(0xFF94A3B8),
+                selectedIconBg = Color(0xFFF1F5F9),
+                selectedIconTint = Color(0xFF0F172A),
+                unselectedIconBg = Color(0xFF283548),
                 unselectedIconTint = Color(0xFF94A3B8),
-                actionPillBg = Color(0xFF3A2D1B),
-                actionPillText = Color(0xFFF5D08A),
+                actionPillBg = Color(0xFF334155),
+                actionPillText = Color(0xFFF8FAFC),
                 normalBadgeBg = Color(0xFF283446),
                 normalBadgeText = Color(0xFFCBD5E1),
                 urgentBadgeBg = Color(0xFF3E1818),
                 urgentBadgeBorder = Color(0xFFDC6B6B),
                 urgentBadgeText = Color(0xFFFCA5A5),
-                accentText = Color(0xFFE5B567),
-                subtleBorder = Color(0xFF334155)
+                accentText = Color(0xFFCBD5E1),
+                subtleBorder = cs.outlineVariant
             )
         } else {
             TodoPalette(
-                pageBg = Color(0xFFFAF6EE),
-                cardBg = Color.White,
-                searchBg = Color(0xFFFDFBF7),
-                selectedTabBg = Color(0xFFF4E9D4),
-                selectedTabBorder = Color(0xFFC5A26B),
-                selectedIconBg = Color(0xFF9E7740),
-                selectedIconTint = Color.White,
-                unselectedIconBg = Color(0xFFF2ECE0),
-                unselectedIconTint = Color(0xFF7A6A52),
-                actionPillBg = Color(0xFFF1E4C9),
-                actionPillText = Color(0xFF745322),
-                normalBadgeBg = Color(0xFFF0EAE0),
-                normalBadgeText = Color(0xFF6B5D4A),
-                urgentBadgeBg = Color(0xFFFFF1EE),
-                urgentBadgeBorder = Color(0xFFE7A299),
-                urgentBadgeText = Color(0xFFC84539),
-                accentText = Color(0xFF8A6530),
-                subtleBorder = Color(0xFFE8DFCE)
+                pageBg = cs.background,
+                cardBg = cs.surface,
+                searchBg = Color.White,
+                selectedTabBg = Color(0xFFEEF2F6),
+                selectedTabBorder = cs.primary,
+                selectedIconBg = cs.primary,
+                selectedIconTint = cs.onPrimary,
+                unselectedIconBg = Color(0xFFF1F5F9),
+                unselectedIconTint = Color(0xFF64748B),
+                actionPillBg = Color(0xFFE2E8F0),
+                actionPillText = Color(0xFF0F172A),
+                normalBadgeBg = Color(0xFFF1F5F9),
+                normalBadgeText = Color(0xFF475569),
+                urgentBadgeBg = Color(0xFFFEF2F2),
+                urgentBadgeBorder = Color(0xFFFCA5A5),
+                urgentBadgeText = Color(0xFFDC2626),
+                accentText = Color(0xFF334155),
+                subtleBorder = cs.outlineVariant
             )
         }
     }
@@ -549,53 +551,57 @@ private fun CategorySummaryCard(
     Surface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (selected) palette.selectedTabBg else palette.cardBg,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
             color = if (selected) palette.selectedTabBorder else palette.subtleBorder
         ),
-        shadowElevation = if (selected) 2.dp else 0.dp
+        shadowElevation = if (selected) 1.dp else 0.dp
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 8.dp, vertical = 11.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) palette.selectedIconBg else palette.unselectedIconBg),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) palette.selectedIconTint else palette.unselectedIconTint,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) palette.selectedIconBg else palette.unselectedIconBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) palette.selectedIconTint else palette.unselectedIconTint,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    fontSize = 10.5.sp,
-                    lineHeight = 13.sp,
-                    color = if (selected) palette.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1
                 )
             }
+            Text(
+                text = subtitle,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                color = if (selected) palette.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -693,11 +699,11 @@ private fun CampusItemCard(
                 }
             }
 
-            // 第二行：主标题与内容预览
+            // 第二行：主标题、地点行与内容预览
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.titleMedium,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (item.isCompleted) 0.55f else 1f),
                 textDecoration = if (item.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
@@ -705,9 +711,40 @@ private fun CampusItemCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            if (item.content.isNotBlank() && item.content != item.title) {
+            val contentLines = remember(item.content) { item.content.lines() }
+            val locationLine = remember(contentLines) {
+                contentLines.firstOrNull()?.takeIf { it.startsWith("地点：") }?.removePrefix("地点：")?.trim()
+            }
+            val bodyPreview = remember(contentLines, locationLine) {
+                val rest = if (locationLine != null) contentLines.drop(1) else contentLines
+                rest.joinToString("\n").trim()
+            }
+
+            if (!locationLine.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = locationLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (bodyPreview.isNotBlank() && bodyPreview != item.title) {
                 Text(
-                    text = item.content,
+                    text = bodyPreview,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = if (item.category == CampusItemCategory.NOTICE) 4 else 2,
@@ -808,6 +845,7 @@ private fun SmartPasteNoticeDialog(
     var courseName by remember { mutableStateOf("") }
     var colorHex by remember { mutableStateOf("#FFCC99") }
     var title by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("") }
     var dueAtMillis by remember { mutableStateOf<Long?>(null) }
     var remindBeforeMinutes by remember { mutableIntStateOf(60) }
     var parsedOnce by remember { mutableStateOf(false) }
@@ -818,6 +856,7 @@ private fun SmartPasteNoticeDialog(
         courseName = draft.courseName
         colorHex = draft.colorHex
         title = draft.title
+        location = draft.locationHint.orEmpty()
         dueAtMillis = draft.dueAtMillis
         parsedOnce = input.isNotBlank()
     }
@@ -924,13 +963,23 @@ private fun SmartPasteNoticeDialog(
                         )
 
                         OutlinedTextField(
+                            value = location,
+                            onValueChange = { location = it },
+                            label = { Text("地点（选填）") },
+                            placeholder = { Text("如：8703教室 / 实验楼302") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
                             value = courseName,
                             onValueChange = {
                                 courseName = it
                                 val matched = courses.firstOrNull { c -> c.name.equals(it.trim(), ignoreCase = true) }
                                 if (matched != null) colorHex = matched.colorHex
                             },
-                            label = { Text("关联课程（选填）") },
+                            label = { Text("关联课程 / 来源（选填）") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -972,16 +1021,23 @@ private fun SmartPasteNoticeDialog(
                 enabled = title.trim().isNotBlank(),
                 shape = RoundedCornerShape(10.dp),
                 onClick = {
+                    val cleanLocation = location.trim()
+                    val cleanRaw = rawText.trim()
+                    val finalContent = if (cleanLocation.isNotBlank() && !cleanRaw.startsWith("地点：")) {
+                        "地点：$cleanLocation\n$cleanRaw"
+                    } else {
+                        cleanRaw
+                    }
                     onSave(
                         CampusItem(
                             category = category,
                             courseName = courseName.trim(),
                             colorHex = colorHex,
                             title = title.trim(),
-                            content = rawText.trim(),
+                            content = finalContent,
                             dueAtMillis = dueAtMillis,
                             remindBeforeMinutes = if (dueAtMillis != null) remindBeforeMinutes else 0,
-                            sourceText = rawText.trim()
+                            sourceText = cleanRaw
                         )
                     )
                 }
