@@ -1,7 +1,17 @@
 package io.github.openschedule.ui.todo
 
+import android.Manifest
+import android.app.AlarmManager
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -35,6 +45,7 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
@@ -42,6 +53,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -76,6 +88,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.Course
@@ -205,27 +219,41 @@ fun TodoHubScreen(
     val changePendingCount = remember(items) {
         items.count { it.category == CampusItemCategory.SCHEDULE_CHANGE && !it.isCompleted }
     }
+    // 「通知原文」升级为全部原文归档：汇总所有保留了原始通知文本的记录（含已提取成待办/异动的记录）
     val noticeTotalCount = remember(items) {
-        items.count { it.category == CampusItemCategory.NOTICE }
+        items.count { it.sourceText.isNotBlank() || it.category == CampusItemCategory.NOTICE }
     }
 
     val filteredByCategoryAndQuery = remember(items, selectedCategory, searchQuery) {
         val q = searchQuery.trim()
-        items.filter { item ->
-            item.category == selectedCategory && (
-                q.isBlank() ||
-                    item.title.contains(q, ignoreCase = true) ||
-                    item.courseName.contains(q, ignoreCase = true) ||
-                    item.content.contains(q, ignoreCase = true) ||
-                    item.sourceText.contains(q, ignoreCase = true)
-                )
+        val matchedQuery = items.filter { item ->
+            q.isBlank() ||
+                item.title.contains(q, ignoreCase = true) ||
+                item.courseName.contains(q, ignoreCase = true) ||
+                item.content.contains(q, ignoreCase = true) ||
+                item.sourceText.contains(q, ignoreCase = true)
+        }
+        if (selectedCategory == CampusItemCategory.NOTICE) {
+            matchedQuery
+                .filter { it.sourceText.isNotBlank() || it.category == CampusItemCategory.NOTICE }
+                .sortedByDescending { it.createdAtMillis }
+        } else {
+            matchedQuery.filter { it.category == selectedCategory }
         }
     }
-    val activeItems = remember(filteredByCategoryAndQuery) {
-        filteredByCategoryAndQuery.filter { !it.isCompleted }
+    val activeItems = remember(filteredByCategoryAndQuery, selectedCategory) {
+        if (selectedCategory == CampusItemCategory.NOTICE) {
+            filteredByCategoryAndQuery
+        } else {
+            filteredByCategoryAndQuery.filter { !it.isCompleted }
+        }
     }
-    val completedItems = remember(filteredByCategoryAndQuery) {
-        filteredByCategoryAndQuery.filter { it.isCompleted }
+    val completedItems = remember(filteredByCategoryAndQuery, selectedCategory) {
+        if (selectedCategory == CampusItemCategory.NOTICE) {
+            emptyList()
+        } else {
+            filteredByCategoryAndQuery.filter { it.isCompleted }
+        }
     }
 
     Column(
@@ -427,6 +455,15 @@ fun TodoHubScreen(
                         }
                     }
                 }
+            } else if (selectedCategory == CampusItemCategory.NOTICE) {
+                items(activeItems, key = { "notice_${it.id}" }) { item ->
+                    NoticeArchiveCard(
+                        item = item,
+                        palette = palette,
+                        onClick = { editingItem = item },
+                        onShowMessage = onShowMessage
+                    )
+                }
             } else {
                 items(activeItems, key = { "active_${it.id}" }) { item ->
                     CampusItemCard(
@@ -602,6 +639,151 @@ private fun CategorySummaryCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/** 「通知原文」归档卡片：展示完整原始通知文本、已提取分类标签与一键复制 */
+@Composable
+private fun NoticeArchiveCard(
+    item: CampusItem,
+    palette: TodoPalette,
+    onClick: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    val rawBody = remember(item.sourceText, item.content, item.title) {
+        item.sourceText.ifBlank { item.content }.ifBlank { item.title }
+    }
+    val createdLabel = remember(item.createdAtMillis) {
+        val dt = LocalDateTime.ofInstant(Instant.ofEpochMilli(item.createdAtMillis), ZoneId.systemDefault())
+        dt.format(DateTimeFormatter.ofPattern("M月d日 HH:mm"))
+    }
+    val dotColor = Color(ScheduleWidgetData.parseColorIntSafe(item.colorHex))
+    val categoryHint = when (item.category) {
+        CampusItemCategory.TODO -> "已提取为待办"
+        CampusItemCategory.SCHEDULE_CHANGE -> "已提取为课表异动"
+        CampusItemCategory.NOTICE -> "纯通知原文"
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = palette.cardBg,
+        border = BorderStroke(1.dp, palette.subtleBorder.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = item.courseName.ifBlank { item.title },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.normalBadgeBg
+                ) {
+                    Text(
+                        text = categoryHint,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.normalBadgeText,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = rawBody,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (expanded) 40 else 5,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "记录于 $createdLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (rawBody.length > 90 || rawBody.lines().size > 5) {
+                        Text(
+                            text = if (expanded) "收起" else "展开全文",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { expanded = !expanded }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("通知原文", rawBody))
+                            onShowMessage("已复制通知原文")
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.actionPillBg
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = palette.actionPillText,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "复制原文",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.actionPillText
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -847,7 +1029,7 @@ private fun SmartPasteNoticeDialog(
     var title by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("") }
     var dueAtMillis by remember { mutableStateOf<Long?>(null) }
-    var remindBeforeMinutes by remember { mutableIntStateOf(60) }
+    var remindBeforeMinutes by remember { mutableIntStateOf(0) }
     var parsedOnce by remember { mutableStateOf(false) }
 
     fun applySmartParse(input: String) {
@@ -1078,7 +1260,7 @@ private fun CampusItemEditDialog(
     var dueDate by remember { mutableStateOf(initDueDt?.toLocalDate() ?: LocalDate.now().plusDays(1)) }
     var dueHourText by remember { mutableStateOf((initDueDt?.hour ?: 23).toString().padStart(2, '0')) }
     var dueMinuteText by remember { mutableStateOf((initDueDt?.minute ?: 59).toString().padStart(2, '0')) }
-    var remindBeforeMinutes by remember { mutableIntStateOf(initialItem?.remindBeforeMinutes ?: 60) }
+    var remindBeforeMinutes by remember { mutableIntStateOf(initialItem?.remindBeforeMinutes ?: 0) }
     var pickingDate by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -1342,6 +1524,32 @@ private fun RemindBeforeSelector(
     selectedMinutes: Int,
     onSelect: (Int) -> Unit
 ) {
+    val context = LocalContext.current
+    var permTick by remember { mutableIntStateOf(0) }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        permTick += 1
+    }
+
+    val notificationGranted = remember(permTick, selectedMinutes) {
+        val postGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        postGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    val exactAlarmGranted = remember(permTick, selectedMinutes) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
     val options = listOf(
         0 to "不提醒",
         30 to "提前30分",
@@ -1351,7 +1559,7 @@ private fun RemindBeforeSelector(
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "截止前本地闹钟提醒",
+            text = "截止前本地通知提醒（默认不提醒）",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1374,6 +1582,76 @@ private fun RemindBeforeSelector(
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     )
+                }
+            }
+        }
+
+        // 若用户选择了提前提醒但缺少通知或精确闹钟权限，当场提示并支持一键授权
+        if (selectedMinutes > 0 && (!notificationGranted || !exactAlarmGranted)) {
+            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val warnBg = if (isDark) Color(0xFF3E2712) else Color(0xFFFFFBEB)
+            val warnFg = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = warnBg,
+                border = BorderStroke(1.dp, warnFg.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = warnFg,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (!notificationGranted) {
+                                "未开启通知权限，到点无法响铃提醒"
+                            } else {
+                                "未放行精确闹钟，息屏时可能延迟 5~15 分钟"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = warnFg
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (!notificationGranted) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            }
+                                        )
+                                    }
+                                }
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Text("去开启", color = warnFg, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

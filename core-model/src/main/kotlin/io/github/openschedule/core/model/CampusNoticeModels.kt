@@ -28,8 +28,8 @@ data class CampusItem(
     val content: String = "",
     /** 截止时间戳（毫秒，EpochMillis），为空表示无明确截止时间 */
     val dueAtMillis: Long? = null,
-    /** 截止前提前提醒分钟数（<= 0 表示不开启截止提醒，常见 30 / 60 / 180 / 1440） */
-    val remindBeforeMinutes: Int = 60,
+    /** 截止前提前提醒分钟数（默认 0 = 不提醒；用户按需可选 30 / 60 / 180 / 1440） */
+    val remindBeforeMinutes: Int = 0,
     val isCompleted: Boolean = false,
     val completedAtMillis: Long? = null,
     /** 粘贴提取时的原始通知全文，方便随时回溯 */
