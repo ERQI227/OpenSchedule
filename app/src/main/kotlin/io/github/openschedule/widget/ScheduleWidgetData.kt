@@ -39,6 +39,14 @@ internal data class WidgetTodoItem(
     val isOverdue: Boolean
 )
 
+/** 小组件单日展示快照：今日无未结束课程且无待办时，自动切换为明日课程列表 */
+internal data class WidgetDayFeed(
+    val isShowingTomorrow: Boolean,
+    val displayDate: LocalDate,
+    val courses: List<WidgetCourseItem>,
+    val todos: List<WidgetTodoItem>
+)
+
 internal data class NextClassSnapshot(
     val badgeText: String,
     val weekLabel: String,
@@ -227,6 +235,58 @@ internal object ScheduleWidgetData {
                     isOverdue = isOverdue
                 )
             }
+    }
+
+    /**
+     * 智能构建小组件内容流（2×2 与 4×2 共享）：
+     * - 当今天仍有正在上/待上的课程，或仍有今日/24h 内未完成待办时：展示今日课程与待办；
+     * - 当今天既无未结束课程、也无待办任务时：若明天有课则自动切换为「明日课程」完整列表，否则显示空态。
+     */
+    fun buildSmartDayFeed(
+        bundle: ScheduleBundle?,
+        campusItems: List<CampusItem>,
+        nowDate: LocalDate = LocalDate.now(),
+        nowTime: LocalTime = LocalTime.now(),
+        nowMillis: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): WidgetDayFeed {
+        val todayCourses = if (bundle != null) {
+            collectCoursesForDate(bundle, nowDate, nowDate, nowTime)
+        } else {
+            emptyList()
+        }
+        val hasActiveTodayCourse = todayCourses.any { it.status != WidgetClassStatus.FINISHED }
+        val urgentTodos = collectUrgentTodos(campusItems, nowMillis, zone)
+
+        if (!hasActiveTodayCourse && urgentTodos.isEmpty()) {
+            val tomorrow = nowDate.plusDays(1)
+            val tomorrowCourses = if (bundle != null) {
+                collectCoursesForDate(bundle, tomorrow, nowDate, nowTime)
+            } else {
+                emptyList()
+            }
+            if (tomorrowCourses.isNotEmpty()) {
+                return WidgetDayFeed(
+                    isShowingTomorrow = true,
+                    displayDate = tomorrow,
+                    courses = tomorrowCourses,
+                    todos = emptyList()
+                )
+            }
+            return WidgetDayFeed(
+                isShowingTomorrow = false,
+                displayDate = nowDate,
+                courses = emptyList(),
+                todos = emptyList()
+            )
+        }
+
+        return WidgetDayFeed(
+            isShowingTomorrow = false,
+            displayDate = nowDate,
+            courses = todayCourses,
+            todos = urgentTodos
+        )
     }
 
     private const val DEFAULT_COURSE_COLOR_INT: Int = 0xFFFFCC99.toInt()

@@ -20,7 +20,10 @@ class TodayCompactWidgetService : RemoteViewsService() {
 }
 
 internal sealed class CompactWidgetRow {
-    data class CourseRow(val item: WidgetCourseItem) : CompactWidgetRow()
+    data class CourseRow(
+        val item: WidgetCourseItem,
+        val isTomorrowFirst: Boolean = false
+    ) : CompactWidgetRow()
     data class TodoRow(val item: WidgetTodoItem) : CompactWidgetRow()
 }
 
@@ -35,9 +38,10 @@ internal fun buildCompactWidgetRowView(context: Context, row: CompactWidgetRow):
             views.setTextViewText(R.id.tv_compact_course_name, item.courseName)
             views.setInt(R.id.iv_compact_color_bar, "setColorFilter", item.colorInt)
 
-            val statusPrefix = when (item.status) {
-                WidgetClassStatus.IN_PROGRESS -> "上课中 · "
-                WidgetClassStatus.NEXT -> "下节 · "
+            val statusPrefix = when {
+                row.isTomorrowFirst -> if (item.startTime.hour < 12) "明早 · " else "明日首节 · "
+                item.status == WidgetClassStatus.IN_PROGRESS -> "上课中 · "
+                item.status == WidgetClassStatus.NEXT -> "下节 · "
                 else -> ""
             }
             val meta = buildString {
@@ -54,11 +58,12 @@ internal fun buildCompactWidgetRowView(context: Context, row: CompactWidgetRow):
                 context,
                 if (isFinished) R.color.widget_text_muted else R.color.widget_text_primary
             )
-            val secondaryColor = when (item.status) {
-                WidgetClassStatus.IN_PROGRESS -> ContextCompat.getColor(context, R.color.widget_status_active_text)
-                WidgetClassStatus.NEXT -> ContextCompat.getColor(context, R.color.widget_status_next_text)
-                WidgetClassStatus.FINISHED -> ContextCompat.getColor(context, R.color.widget_text_muted)
-                WidgetClassStatus.UPCOMING -> ContextCompat.getColor(context, R.color.widget_text_secondary)
+            val secondaryColor = when {
+                row.isTomorrowFirst -> ContextCompat.getColor(context, R.color.widget_status_next_text)
+                item.status == WidgetClassStatus.IN_PROGRESS -> ContextCompat.getColor(context, R.color.widget_status_active_text)
+                item.status == WidgetClassStatus.NEXT -> ContextCompat.getColor(context, R.color.widget_status_next_text)
+                item.status == WidgetClassStatus.FINISHED -> ContextCompat.getColor(context, R.color.widget_text_muted)
+                else -> ContextCompat.getColor(context, R.color.widget_text_secondary)
             }
             views.setTextColor(R.id.tv_compact_course_name, primaryColor)
             views.setTextColor(R.id.tv_compact_meta, secondaryColor)
@@ -118,13 +123,16 @@ private class TodayCompactRemoteViewsFactory(
                 app.repository.getCurrentScheduleBundleOnce() to app.repository.getAllCampusItemsOnce()
             }
         }.getOrDefault(null to emptyList())
-        val courseRows = if (bundle != null) {
-            ScheduleWidgetData.collectCoursesForDate(bundle, LocalDate.now(), LocalDate.now(), LocalTime.now())
-                .map { CompactWidgetRow.CourseRow(it) }
-        } else {
-            emptyList()
+        val feed = ScheduleWidgetData.buildSmartDayFeed(
+            bundle = bundle,
+            campusItems = campusItems,
+            nowDate = LocalDate.now(),
+            nowTime = LocalTime.now()
+        )
+        val courseRows = feed.courses.mapIndexed { idx, item ->
+            CompactWidgetRow.CourseRow(item, isTomorrowFirst = feed.isShowingTomorrow && idx == 0)
         }
-        val todoRows = ScheduleWidgetData.collectUrgentTodos(campusItems)
+        val todoRows = feed.todos
             .take(4)
             .map { CompactWidgetRow.TodoRow(it) }
         rows = courseRows + todoRows

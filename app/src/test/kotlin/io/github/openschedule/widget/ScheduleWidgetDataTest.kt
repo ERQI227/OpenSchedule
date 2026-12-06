@@ -132,4 +132,45 @@ class ScheduleWidgetDataTest {
         assertEquals(0x80123456.toInt(), ScheduleWidgetData.parseColorIntSafe("#80123456"))
         assertEquals(0xFFFFCC99.toInt(), ScheduleWidgetData.parseColorIntSafe("invalid"))
     }
+
+    @Test
+    fun `buildSmartDayFeed switches to tomorrow courses when today has no remaining classes or todos`() {
+        val bundle = sampleBundle()
+        val monday = LocalDate.of(2026, 9, 7)
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val eveningMillis = monday.atTime(19, 0).atZone(zone).toInstant().toEpochMilli()
+
+        // 1. 周一 19:00 课程全部已结束且无待办 -> 自动切到周二课程
+        val feedNoTodo = ScheduleWidgetData.buildSmartDayFeed(
+            bundle = bundle,
+            campusItems = emptyList(),
+            nowDate = monday,
+            nowTime = LocalTime.of(19, 0),
+            nowMillis = eveningMillis,
+            zone = zone
+        )
+        assertTrue(feedNoTodo.isShowingTomorrow)
+        assertEquals(monday.plusDays(1), feedNoTodo.displayDate)
+        assertEquals(1, feedNoTodo.courses.size)
+        assertEquals("计算机网络", feedNoTodo.courses.first().courseName)
+
+        // 2. 周一 19:00 若还有 21:00 截止的未完成待办 -> 仍保持今日视图展示待办
+        val pendingTodo = io.github.openschedule.core.model.CampusItem(
+            id = 1L,
+            title = "提交实验报告",
+            dueAtMillis = monday.atTime(21, 0).atZone(zone).toInstant().toEpochMilli(),
+            isCompleted = false
+        )
+        val feedWithTodo = ScheduleWidgetData.buildSmartDayFeed(
+            bundle = bundle,
+            campusItems = listOf(pendingTodo),
+            nowDate = monday,
+            nowTime = LocalTime.of(19, 0),
+            nowMillis = eveningMillis,
+            zone = zone
+        )
+        assertEquals(false, feedWithTodo.isShowingTomorrow)
+        assertEquals(monday, feedWithTodo.displayDate)
+        assertEquals(1, feedWithTodo.todos.size)
+    }
 }

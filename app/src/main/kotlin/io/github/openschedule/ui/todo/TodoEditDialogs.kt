@@ -217,7 +217,13 @@ internal fun SmartPasteNoticeDialog(
                             value = location,
                             onValueChange = { location = it },
                             label = { Text("地点（选填）") },
-                            placeholder = { Text("如：8703教室 / 实验楼302") },
+                            placeholder = {
+                                Text(
+                                    text = "如：6107 / 8703教室",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -410,7 +416,13 @@ internal fun CampusItemEditDialog(
                     value = title,
                     onValueChange = { if (it.length <= 60) title = it },
                     label = { Text("标题") },
-                    placeholder = { Text("如：第三章作业 / 实验报告3 / 更换教室") },
+                    placeholder = {
+                        Text(
+                            text = "如：第三章作业 / 晚点名",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()

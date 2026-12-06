@@ -94,4 +94,21 @@ class NoticeSmartParserTest {
         val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
         assertEquals(LocalDateTime.of(2026, 12, 6, 19, 30), parsedDt)
     }
+
+    @Test
+    fun `skips time and location metadata headers when extracting roll call title`() {
+        val text = """
+            时间:周日 17:00
+            地点:6107
+            本周日晚点名，将采取学习通二维码扫码现场签到，请大家注意，凡未请假的均需现场扫码签到
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, LocalDateTime.of(2026, 12, 6, 15, 40), zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("本周日晚点名", draft.title)
+        assertEquals("6107", draft.locationHint)
+        assertNotNull(draft.dueAtMillis)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 6, 17, 0), parsedDt)
+    }
 }

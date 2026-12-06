@@ -17,7 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
-import java.time.format.DateTimeFormatter
 
 /** 「今日课表（2×2）」紧凑方格可滚动桌面小组件 */
 class TodayCompactWidgetProvider : AppWidgetProvider() {
@@ -33,46 +32,40 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
             try {
                 val app = context.applicationContext as? OpenScheduleApplication
                 val bundle = app?.repository?.getCurrentScheduleBundleOnce()
+                val campusItems = app?.repository?.getAllCampusItemsOnce().orEmpty()
                 val today = LocalDate.now()
                 val nowTime = LocalTime.now()
-                val dateTitle = "${today.monthValue}/${today.dayOfMonth} ${WeekUtils.dayOfWeekName(today.dayOfWeek.value)}"
+                val feed = ScheduleWidgetData.buildSmartDayFeed(
+                    bundle = bundle,
+                    campusItems = campusItems,
+                    nowDate = today,
+                    nowTime = nowTime
+                )
+                val d = feed.displayDate
+                val datePrefix = if (feed.isShowingTomorrow) "明日 " else ""
+                val dateTitle = "$datePrefix${d.monthValue}/${d.dayOfMonth} ${WeekUtils.dayOfWeekName(d.dayOfWeek.value)}"
                 val weekLabel = if (bundle != null) {
-                    val w = WeekUtils.currentWeekIndex(bundle.schedule.startDate, today, bundle.schedule.totalWeeks)
+                    val w = WeekUtils.currentWeekIndex(bundle.schedule.startDate, d, bundle.schedule.totalWeeks)
                     "第${w}周"
                 } else {
                     "课表"
                 }
-                val todayCourses = if (bundle != null) {
-                    ScheduleWidgetData.collectCoursesForDate(bundle, today, today, nowTime)
-                } else {
-                    emptyList()
-                }
-                val urgentTodos = app?.repository?.getAllCampusItemsOnce()
-                    ?.let { ScheduleWidgetData.collectUrgentTodos(it) }
-                    .orEmpty()
-                val tomorrowFirst = if (bundle != null && todayCourses.isEmpty() && urgentTodos.isEmpty()) {
-                    ScheduleWidgetData.collectCoursesForDate(bundle, today.plusDays(1), today, nowTime).firstOrNull()
-                } else {
-                    null
-                }
-                val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_today_compact)
                     views.setTextViewText(R.id.tv_compact_date, dateTitle)
                     views.setTextViewText(
                         R.id.tv_compact_week,
-                        if (urgentTodos.isNotEmpty()) "${weekLabel}·${urgentTodos.size}待办" else weekLabel
+                        when {
+                            feed.isShowingTomorrow -> "${weekLabel}·${feed.courses.size}节"
+                            feed.todos.isNotEmpty() -> "${weekLabel}·${feed.todos.size}待办"
+                            else -> weekLabel
+                        }
                     )
 
-                    if (todayCourses.isEmpty() && urgentTodos.isEmpty()) {
-                        views.setTextViewText(R.id.tv_compact_empty_title, "今日无课与待办")
-                        val sub = if (tomorrowFirst != null) {
-                            "明早 ${tomorrowFirst.startTime.format(timeFmt)} ${tomorrowFirst.courseName}"
-                        } else {
-                            "好好休息吧"
-                        }
-                        views.setTextViewText(R.id.tv_compact_empty_sub, sub)
+                    if (feed.courses.isEmpty() && feed.todos.isEmpty()) {
+                        views.setTextViewText(R.id.tv_compact_empty_title, "今明均无课与待办")
+                        views.setTextViewText(R.id.tv_compact_empty_sub, "好好休息或自主学习吧")
                     }
 
                     val openAppIntent = Intent(context, MainActivity::class.java).apply {
@@ -101,8 +94,9 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                     views.setEmptyView(R.id.lv_compact_courses, R.id.layout_compact_empty)
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val rows = todayCourses.map { CompactWidgetRow.CourseRow(it) } +
-                            urgentTodos.take(4).map { CompactWidgetRow.TodoRow(it) }
+                        val rows = feed.courses.mapIndexed { idx, c ->
+                            CompactWidgetRow.CourseRow(c, isTomorrowFirst = feed.isShowingTomorrow && idx == 0)
+                        } + feed.todos.take(4).map { CompactWidgetRow.TodoRow(it) }
                         val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
                             .setHasStableIds(false)
                             .setViewTypeCount(1)

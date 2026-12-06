@@ -40,7 +40,8 @@ object NoticeSmartParser {
         "作业", "实验报告", "实验", "提交", "截止", "DDL", "ddl", "测验", "考试",
         "签到", "论文", "大作业", "章节测试", "随堂测试", "打卡", "问卷", "报名",
         "汇报", "答辩", "任务点", "学习通", "活动时间", "到场", "准时入座",
-        "观看", "班会", "开会", "讲座", "集合", "培训", "面试"
+        "观看", "班会", "开会", "讲座", "集合", "培训", "面试",
+        "晚点名", "点名", "查寝", "体测", "体检", "早自习", "晚自习", "团日活动"
     )
 
     private val nonCourseBookPrefixes = listOf(
@@ -298,6 +299,11 @@ object NoticeSmartParser {
             .find(text)?.groupValues?.getOrNull(1)?.trim()
             ?.takeIf { it.length in 2..28 }?.let { return it }
 
+        // 3.5 高校高频日常事务短语：如「本周日晚点名」「周日晚点名」「主题班会」「体测」「年级大会」「团日活动」
+        Regex("((?:(?:本周|这周|下周)(?:星期|周)?[一二三四五六日天]?|(?:星期|周)[一二三四五六日天]|今晚|明晚|明天|今天)?(?:主题)?(?:晚点名|点名|班会|年级大会|团日活动|班团会|查寝|体测|体检|早自习|晚自习))")
+            .find(text)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.length in 2..20 }?.let { return it }
+
         // 4. 课表异动场景自动概括
         if (category == CampusItemCategory.SCHEDULE_CHANGE) {
             if (!locationHint.isNullOrBlank()) return "上课地点变更为 $locationHint"
@@ -306,17 +312,32 @@ object NoticeSmartParser {
             if (text.contains("调课")) return "课程调课通知"
         }
 
-        // 5. 回退取第一行非称呼有效文本，去掉已提取的课程名和【通知】前缀
+        // 5. 回退取第一行有效正文：跳过称呼行以及「时间: / 地点: / 备注:」等纯元数据键值行
+        val metadataLineRegex = Regex(
+            "^(?:[⚠️📌🔔📢\\u200B\\s]*)?(?:活动)?(?:时间|日期|地点|教室|对象|人员|参与人员|主讲人|联系人|群通知|通知|备注|注意事项|温馨提示|要求)\\s*[：:].*"
+        )
+        val greetingLineRegex = Regex("^.{2,16}(?:全体学员|全体成员|全体同学|各位同学|各位学员|大家好|同学们好)[：:！!，,。]?$")
         val meaningfulLine = text.lines()
-            .map { it.trim() }
+            .map { it.trim().trim('\u200B', '\uFEFF') }
             .firstOrNull { line ->
-                line.isNotBlank() && !line.matches(Regex("^.{2,16}(?:全体学员|全体成员|全体同学|各位同学|各位学员)[：:]?$"))
+                line.isNotBlank() &&
+                    !greetingLineRegex.matches(line) &&
+                    !metadataLineRegex.matches(line)
             }
             .orEmpty()
             .replace(Regex("^【[^】]+】\\s*"), "")
             .let { if (courseName.isNotBlank()) it.removePrefix(courseName).trimStart('：', ':', '-', ' ', '，') else it }
             .trim()
-        return meaningfulLine.ifBlank { text.take(28) }.take(32)
+
+        // 若正文首行是长句，优先提取第一个有意义的分句作为简洁标题
+        val compactClause = meaningfulLine
+            .split(Regex("[，,。；;！!]"))
+            .map { it.trim() }
+            .firstOrNull { seg ->
+                seg.length >= 4 && !greetingLineRegex.matches(seg)
+            }
+            ?: meaningfulLine
+        return compactClause.ifBlank { text.take(28) }.take(32)
     }
 
     private fun buildContentSummary(text: String, locationHint: String?): String {

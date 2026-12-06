@@ -20,7 +20,10 @@ class TodayScheduleWidgetService : RemoteViewsService() {
 }
 
 internal sealed class TodayWidgetRow {
-    data class CourseRow(val item: WidgetCourseItem) : TodayWidgetRow()
+    data class CourseRow(
+        val item: WidgetCourseItem,
+        val isTomorrowFirst: Boolean = false
+    ) : TodayWidgetRow()
     data class TodoRow(val item: WidgetTodoItem) : TodayWidgetRow()
 }
 
@@ -51,23 +54,28 @@ internal fun buildTodayScheduleRowView(context: Context, row: TodayWidgetRow): R
             views.setTextColor(R.id.tv_item_course_name, primaryColor)
             views.setTextColor(R.id.tv_item_meta, secondaryColor)
 
-            when (item.status) {
-                WidgetClassStatus.IN_PROGRESS -> {
+            when {
+                row.isTomorrowFirst -> {
+                    views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_item_status, "明日首节")
+                    views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_next_text))
+                }
+                item.status == WidgetClassStatus.IN_PROGRESS -> {
                     views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
                     views.setTextViewText(R.id.tv_item_status, "上课中")
                     views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_active_text))
                 }
-                WidgetClassStatus.NEXT -> {
+                item.status == WidgetClassStatus.NEXT -> {
                     views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
                     views.setTextViewText(R.id.tv_item_status, "下一节")
                     views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_status_next_text))
                 }
-                WidgetClassStatus.FINISHED -> {
+                item.status == WidgetClassStatus.FINISHED -> {
                     views.setViewVisibility(R.id.tv_item_status, View.VISIBLE)
                     views.setTextViewText(R.id.tv_item_status, "已结束")
                     views.setTextColor(R.id.tv_item_status, ContextCompat.getColor(context, R.color.widget_text_muted))
                 }
-                WidgetClassStatus.UPCOMING -> {
+                else -> {
                     views.setViewVisibility(R.id.tv_item_status, View.GONE)
                 }
             }
@@ -128,13 +136,16 @@ private class TodayCourseRemoteViewsFactory(
                 app.repository.getCurrentScheduleBundleOnce() to app.repository.getAllCampusItemsOnce()
             }
         }.getOrDefault(null to emptyList())
-        val courseRows = if (bundle != null) {
-            ScheduleWidgetData.collectCoursesForDate(bundle, LocalDate.now(), LocalDate.now(), LocalTime.now())
-                .map { TodayWidgetRow.CourseRow(it) }
-        } else {
-            emptyList()
+        val feed = ScheduleWidgetData.buildSmartDayFeed(
+            bundle = bundle,
+            campusItems = campusItems,
+            nowDate = LocalDate.now(),
+            nowTime = LocalTime.now()
+        )
+        val courseRows = feed.courses.mapIndexed { idx, item ->
+            TodayWidgetRow.CourseRow(item, isTomorrowFirst = feed.isShowingTomorrow && idx == 0)
         }
-        val todoRows = ScheduleWidgetData.collectUrgentTodos(campusItems)
+        val todoRows = feed.todos
             .take(5)
             .map { TodayWidgetRow.TodoRow(it) }
         rows = courseRows + todoRows
