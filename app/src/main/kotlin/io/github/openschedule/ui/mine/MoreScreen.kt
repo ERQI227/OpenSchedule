@@ -141,6 +141,12 @@ fun MoreScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "开源 · 无广告 · 纯本地离线课表与校园待办",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -294,7 +300,7 @@ fun MoreScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "简时课表（OpenSchedule）为纯本地离线开源项目，不包含任何广告、账号体系或隐私追踪。",
+                        text = "简时课表（OpenSchedule）为纯本地离线开源应用，集周课表、今日仪表盘、教务网页直导、端侧 PP-OCRv4 识图、校园待办与系统时钟真闹钟、节假日调休、全量 JSON/.ics/长图导出与桌面小组件于一体，不包含任何广告、账号体系或隐私追踪。",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text("核心依赖组件：", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
