@@ -280,8 +280,12 @@ fun TodayScheduleScreen(
             val activeIdx = sessionStatuses.indexOfFirst {
                 it == DashboardSessionStatus.IN_PROGRESS || it == DashboardSessionStatus.NEXT
             }
-            val focusItem = if (activeIdx >= 0) daySessions[activeIdx] else null
-            val focusStatus = if (activeIdx >= 0) sessionStatuses[activeIdx] else null
+            val focusItem = if (isViewingToday) {
+                if (activeIdx >= 0) daySessions[activeIdx] else null
+            } else {
+                daySessions.firstOrNull()
+            }
+            val focusStatus = if (isViewingToday && activeIdx >= 0) sessionStatuses[activeIdx] else null
             val focusColorHex = focusItem?.let { resolvedColorByCourseId[it.course.id] ?: it.course.colorHex }
 
             HeroStatusCard(

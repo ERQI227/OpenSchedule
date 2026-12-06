@@ -13,21 +13,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Today
@@ -41,7 +36,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,7 +47,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -392,11 +385,8 @@ private fun OpenScheduleRoot(
         }
     }
 
-    // 导出高清课表长图弹窗（支持浅色 / 深色风格，保存到相册或调起系统分享）
-    exportImageRequest?.let { (targetBundle, targetWeek, initialDark) ->
-        var useDarkStyle by remember(targetBundle.schedule.id, targetWeek, initialDark) {
-            mutableStateOf(initialDark)
-        }
+    // 导出高清课表长图弹窗（默认浅色清爽风，与当前周课表所见一致，支持保存到相册或调起系统分享）
+    exportImageRequest?.let { (targetBundle, targetWeek, _) ->
         val fileBaseName = "OpenSchedule_${targetBundle.schedule.name}_W$targetWeek"
             .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
 
@@ -411,66 +401,12 @@ private fun OpenScheduleRoot(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(
-                        text = "离线渲染 1440px 高清课表（含本周调休标记与作息时间），适合设为锁屏壁纸或分享给同学。",
+                        text = "离线渲染 1440px 浅色高清课表（同步当前周课表显示与调休标记），适合设为锁屏壁纸或分享给同学。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    // 等宽居中分段风格选择卡（选中态高辨识度）
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val styles = listOf(false to "浅色清爽", true to "深色护眼")
-                        styles.forEach { (darkOpt, label) ->
-                            val selected = useDarkStyle == darkOpt
-                            Surface(
-                                onClick = { useDarkStyle = darkOpt },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                border = if (selected) null else BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 11.dp, horizontal = 8.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 紧凑操作行
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -487,7 +423,8 @@ private fun OpenScheduleRoot(
                                             bundle = targetBundle,
                                             week = targetWeek,
                                             showWeekend = displaySettings.showWeekend,
-                                            darkMode = useDarkStyle
+                                            darkMode = false,
+                                            showNonCurrentWeek = displaySettings.showNonCurrentWeekCourses
                                         )
                                         try {
                                             ScheduleImageExporter.shareImage(context, bmp, "$fileBaseName.png")
@@ -517,7 +454,8 @@ private fun OpenScheduleRoot(
                                             bundle = targetBundle,
                                             week = targetWeek,
                                             showWeekend = displaySettings.showWeekend,
-                                            darkMode = useDarkStyle
+                                            darkMode = false,
+                                            showNonCurrentWeek = displaySettings.showNonCurrentWeekCourses
                                         )
                                         try {
                                             ScheduleImageExporter.saveToGallery(context, bmp, "$fileBaseName.png")

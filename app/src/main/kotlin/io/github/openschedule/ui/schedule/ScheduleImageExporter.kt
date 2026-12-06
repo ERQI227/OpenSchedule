@@ -37,7 +37,8 @@ object ScheduleImageExporter {
         bundle: ScheduleBundle,
         week: Int,
         showWeekend: Boolean,
-        darkMode: Boolean
+        darkMode: Boolean = false,
+        showNonCurrentWeek: Boolean = true
     ): Bitmap {
         val visibleDays = buildList {
             if (bundle.schedule.weekStartDay == 7) {
@@ -254,12 +255,115 @@ object ScheduleImageExporter {
             color = courseSecondaryText
             textSize = 21f
         }
+        val inactiveTagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = subTextColor
+            textSize = 18f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
+        // 若本周所有可见天均无本周开课课程，但课表内存在未来课程，则自动兜底展示非本周课程，避免导出纯空白网格
+        val hasAnyActiveInWeek = visibleDays.any { day ->
+            val resolved = resolvedByDay.getValue(day)
+            !resolved.isHoliday && bundle.courses.any { course ->
+                course.sessions.any { s ->
+                    s.dayOfWeek == resolved.effectiveDayOfWeek &&
+                        s.isActiveInWeek(resolved.effectiveWeek)
+                }
+            }
+        }
+        val effectiveShowNonCurrent = showNonCurrentWeek || (!hasAnyActiveInWeek && bundle.courses.isNotEmpty())
+
+        fun drawCourseCard(
+            colLeft: Float,
+            course: io.github.openschedule.core.model.Course,
+            session: io.github.openschedule.core.model.CourseSession,
+            isCurrentWeek: Boolean
+        ) {
+            val visualRange = ScheduleDateResolver.resolveVisualNodeRange(session, bundle.timeSlots, maxNodes)
+            val startN = visualRange.first
+            val endN = visualRange.last
+            val span = (endN - startN + 1).coerceAtLeast(1)
+
+            val cardRect = RectF(
+                colLeft + 6f,
+                bodyTop + (startN - 1) * cellHeight + 6f,
+                colLeft + dayColWidth - 6f,
+                bodyTop + (startN - 1 + span) * cellHeight - 6f
+            )
+            val rawInt = colorByCourseId[course.id] ?: Color.parseColor("#FFCC99")
+            val baseInt = if (darkMode) darkenColorInt(rawInt) else rawInt
+            cardPaint.color = if (isCurrentWeek) baseInt else blendColorInt(cardSurface, baseInt, 0.56f)
+            canvas.drawRoundRect(cardRect, 18f, 18f, cardPaint)
+
+            val innerW = (cardRect.width() - 20f).toInt().coerceAtLeast(24)
+            val textX = cardRect.left + 10f
+            var textY = cardRect.top + 12f
+            val maxTextBottom = cardRect.bottom - 10f
+
+            if (!isCurrentWeek) {
+                val tag = if (session.isCustomTime) "[非本周·${session.timeLabel()}]" else "[非本周]"
+                val tagLayout = StaticLayout.Builder
+                    .obtain(tag, 0, tag.length, inactiveTagPaint, innerW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setMaxLines(1)
+                    .build()
+                canvas.save()
+                canvas.clipRect(cardRect.left + 6f, cardRect.top + 6f, cardRect.right - 6f, maxTextBottom)
+                canvas.translate(textX, textY)
+                tagLayout.draw(canvas)
+                canvas.restore()
+                textY += tagLayout.height + 3f
+            }
+
+            nameTextPaint.alpha = if (isCurrentWeek) 255 else 185
+            detailTextPaint.alpha = if (isCurrentWeek) 255 else 170
+
+            val nameLayout = StaticLayout.Builder
+                .obtain(course.name, 0, course.name.length, nameTextPaint, innerW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(if (span >= 3) 4 else 3)
+                .setLineSpacing(2f, 1.05f)
+                .build()
+
+            canvas.save()
+            canvas.clipRect(cardRect.left + 6f, cardRect.top + 6f, cardRect.right - 6f, maxTextBottom)
+            canvas.translate(textX, textY)
+            nameLayout.draw(canvas)
+            canvas.restore()
+            textY += nameLayout.height + 6f
+
+            val teacher = session.teacherOverride.ifBlank { course.teacher }.trim()
+            val detailBody = buildString {
+                if (isCurrentWeek && session.isCustomTime) append(session.timeLabel())
+                if (session.location.isNotBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append("@${session.location.trim()}")
+                }
+                if (teacher.isNotBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append(teacher)
+                }
+            }
+            if (detailBody.isNotBlank() && textY < maxTextBottom - 16f) {
+                val detailLayout = StaticLayout.Builder
+                    .obtain(detailBody, 0, detailBody.length, detailTextPaint, innerW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setMaxLines(if (span >= 3) 6 else 4)
+                    .setLineSpacing(2f, 1.05f)
+                    .build()
+                canvas.save()
+                canvas.clipRect(cardRect.left + 6f, textY, cardRect.right - 6f, maxTextBottom)
+                canvas.translate(textX, textY)
+                detailLayout.draw(canvas)
+                canvas.restore()
+            }
+        }
 
         visibleDays.forEachIndexed { idx, day ->
             val resolved = resolvedByDay.getValue(day)
             if (resolved.isHoliday) return@forEachIndexed
 
-            val dayCourses = bundle.courses.flatMap { course ->
+            val dayActiveCourses = bundle.courses.flatMap { course ->
                 course.sessions
                     .filter { s ->
                         s.dayOfWeek == resolved.effectiveDayOfWeek &&
@@ -268,67 +372,67 @@ object ScheduleImageExporter {
                     .map { s -> course to s }
             }
 
-            val colLeft = gridLeft + nodeColWidth + idx * dayColWidth
-            dayCourses.forEach { (course, session) ->
-                val visualRange = ScheduleDateResolver.resolveVisualNodeRange(session, bundle.timeSlots, maxNodes)
-                val startN = visualRange.first
-                val endN = visualRange.last
-                val span = (endN - startN + 1).coerceAtLeast(1)
-
-                val cardRect = RectF(
-                    colLeft + 6f,
-                    bodyTop + (startN - 1) * cellHeight + 6f,
-                    colLeft + dayColWidth - 6f,
-                    bodyTop + (startN - 1 + span) * cellHeight - 6f
+            // 同时间段重叠去重，防止长图文字重影
+            val visibleActive = mutableListOf<Pair<io.github.openschedule.core.model.Course, io.github.openschedule.core.model.CourseSession>>()
+            val sortedActive = dayActiveCourses.sortedWith(
+                compareBy(
+                    { (_, s) ->
+                        val r = ScheduleDateResolver.resolveVisualNodeRange(s, bundle.timeSlots, maxNodes)
+                        -(r.last - r.first)
+                    },
+                    { (c, _) -> c.name }
                 )
-                val rawInt = colorByCourseId[course.id] ?: Color.parseColor("#FFCC99")
-                cardPaint.color = if (darkMode) darkenColorInt(rawInt) else rawInt
-                canvas.drawRoundRect(cardRect, 18f, 18f, cardPaint)
-
-                val innerW = (cardRect.width() - 20f).toInt().coerceAtLeast(24)
-                val textX = cardRect.left + 10f
-                var textY = cardRect.top + 12f
-                val maxTextBottom = cardRect.bottom - 10f
-
-                val nameLayout = StaticLayout.Builder
-                    .obtain(course.name, 0, course.name.length, nameTextPaint, innerW)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setMaxLines(if (span >= 3) 4 else 3)
-                    .setLineSpacing(2f, 1.05f)
-                    .build()
-
-                canvas.save()
-                canvas.clipRect(cardRect.left + 6f, cardRect.top + 6f, cardRect.right - 6f, maxTextBottom)
-                canvas.translate(textX, textY)
-                nameLayout.draw(canvas)
-                canvas.restore()
-                textY += nameLayout.height + 6f
-
-                val teacher = session.teacherOverride.ifBlank { course.teacher }.trim()
-                val detailBody = buildString {
-                    if (session.isCustomTime) append(session.timeLabel())
-                    if (session.location.isNotBlank()) {
-                        if (isNotEmpty()) append("\n")
-                        append("@${session.location.trim()}")
-                    }
-                    if (teacher.isNotBlank()) {
-                        if (isNotEmpty()) append("\n")
-                        append(teacher)
-                    }
+            )
+            for (entry in sortedActive) {
+                val r = ScheduleDateResolver.resolveVisualNodeRange(entry.second, bundle.timeSlots, maxNodes)
+                val overlaps = visibleActive.any { (_, other) ->
+                    val or = ScheduleDateResolver.resolveVisualNodeRange(other, bundle.timeSlots, maxNodes)
+                    or.first <= r.last && or.last >= r.first
                 }
-                if (detailBody.isNotBlank() && textY < maxTextBottom - 16f) {
-                    val detailLayout = StaticLayout.Builder
-                        .obtain(detailBody, 0, detailBody.length, detailTextPaint, innerW)
-                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                        .setMaxLines(if (span >= 3) 6 else 4)
-                        .setLineSpacing(2f, 1.05f)
-                        .build()
-                    canvas.save()
-                    canvas.clipRect(cardRect.left + 6f, textY, cardRect.right - 6f, maxTextBottom)
-                    canvas.translate(textX, textY)
-                    detailLayout.draw(canvas)
-                    canvas.restore()
+                if (!overlaps) visibleActive += entry
+            }
+
+            val visibleInactive = mutableListOf<Pair<io.github.openschedule.core.model.Course, io.github.openschedule.core.model.CourseSession>>()
+            if (effectiveShowNonCurrent && resolved.adjustment == null) {
+                val dayInactiveCourses = bundle.courses.flatMap { course ->
+                    course.sessions
+                        .filter { s ->
+                            s.dayOfWeek == day &&
+                                !s.isActiveInWeek(week) &&
+                                s.weeks.any { w -> w > week }
+                        }
+                        .map { s -> course to s }
+                }.sortedWith(
+                    compareBy(
+                        { (_, s) -> s.weeks.firstOrNull { it > week } ?: Int.MAX_VALUE },
+                        { (_, s) ->
+                            val r = ScheduleDateResolver.resolveVisualNodeRange(s, bundle.timeSlots, maxNodes)
+                            -(r.last - r.first)
+                        },
+                        { (c, _) -> c.name }
+                    )
+                )
+                for (entry in dayInactiveCourses) {
+                    val r = ScheduleDateResolver.resolveVisualNodeRange(entry.second, bundle.timeSlots, maxNodes)
+                    val coveredByActive = dayActiveCourses.any { (_, active) ->
+                        val ar = ScheduleDateResolver.resolveVisualNodeRange(active, bundle.timeSlots, maxNodes)
+                        ar.first <= r.first && ar.last >= r.last
+                    }
+                    if (coveredByActive) continue
+                    val overlapsPicked = visibleInactive.any { (_, other) ->
+                        val or = ScheduleDateResolver.resolveVisualNodeRange(other, bundle.timeSlots, maxNodes)
+                        or.first <= r.last && or.last >= r.first
+                    }
+                    if (!overlapsPicked) visibleInactive += entry
                 }
+            }
+
+            val colLeft = gridLeft + nodeColWidth + idx * dayColWidth
+            visibleInactive.forEach { (course, session) ->
+                drawCourseCard(colLeft, course, session, isCurrentWeek = false)
+            }
+            visibleActive.forEach { (course, session) ->
+                drawCourseCard(colLeft, course, session, isCurrentWeek = true)
             }
         }
 
@@ -409,6 +513,15 @@ object ScheduleImageExporter {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "用系统日历打开或分享 .ics"))
+    }
+
+    private fun blendColorInt(baseColor: Int, fgColor: Int, fgWeight: Float): Int {
+        val w = fgWeight.coerceIn(0f, 1f)
+        val inv = 1f - w
+        val r = (Color.red(baseColor) * inv + Color.red(fgColor) * w).toInt().coerceIn(0, 255)
+        val g = (Color.green(baseColor) * inv + Color.green(fgColor) * w).toInt().coerceIn(0, 255)
+        val b = (Color.blue(baseColor) * inv + Color.blue(fgColor) * w).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
     }
 
     private fun darkenColorInt(colorInt: Int): Int {
