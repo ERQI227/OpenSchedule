@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import io.github.openschedule.core.model.AdjustmentType
+import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
@@ -13,6 +14,7 @@ import io.github.openschedule.data.ReminderAlertStyle
 import io.github.openschedule.data.ReminderSettings
 import io.github.openschedule.widget.ScheduleWidgetData
 import io.github.openschedule.widget.ScheduleWidgetUpdater
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -346,10 +348,79 @@ class CourseReminderScheduler(private val context: Context) {
         }
     }
 
+    /** 重排未完成待办/异动的截止前本地闹钟提醒（独立请求码段，不与课前提醒冲突） */
+    fun rescheduleTodoReminders(
+        items: List<CampusItem>,
+        alertStyle: ReminderAlertStyle = ReminderAlertStyle.SOUND_AND_VIBRATE
+    ): Int {
+        cancelTodoReminders()
+        val nowMillis = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val dueFmt = DateTimeFormatter.ofPattern("MM月dd日 HH:mm")
+
+        val upcoming = items
+            .asSequence()
+            .filter { !it.isCompleted && it.dueAtMillis != null && it.remindBeforeMinutes > 0 }
+            .mapNotNull { item ->
+                val due = item.dueAtMillis ?: return@mapNotNull null
+                val triggerAt = due - item.remindBeforeMinutes * 60_000L
+                if (triggerAt <= nowMillis) return@mapNotNull null
+                Triple(item, due, triggerAt)
+            }
+            .sortedBy { it.third }
+            .take(MAX_TODO_ALARMS)
+            .toList()
+
+        if (upcoming.isEmpty()) return 0
+        CourseReminderReceiver.ensureChannels(context)
+
+        upcoming.forEachIndexed { index, (item, dueMillis, triggerMillis) ->
+            val requestCode = TODO_BASE_REQUEST_CODE + index
+            val dueText = LocalDateTime.ofInstant(Instant.ofEpochMilli(dueMillis), zone).format(dueFmt)
+            val prefix = if (item.courseName.isNotBlank()) "【${item.courseName}】" else ""
+            val beforeLabel = formatBeforeMinutes(item.remindBeforeMinutes)
+            val title = "待办截止提醒：$prefix${item.title}"
+            val content = "距离截止还剩 $beforeLabel（截止时间：$dueText）"
+            val pendingIntent = buildPendingIntent(
+                requestCode = requestCode,
+                title = title,
+                content = content,
+                alertStyle = alertStyle
+            )
+            scheduleExactOrInexact(triggerMillis, pendingIntent)
+        }
+        return upcoming.size
+    }
+
+    fun cancelTodoReminders() {
+        for (index in 0 until MAX_TODO_ALARMS) {
+            val requestCode = TODO_BASE_REQUEST_CODE + index
+            val intent = Intent(context, CourseReminderReceiver::class.java)
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+            }
+        }
+    }
+
+    private fun formatBeforeMinutes(minutes: Int): String = when {
+        minutes >= 1440 && minutes % 1440 == 0 -> "${minutes / 1440} 天"
+        minutes >= 60 && minutes % 60 == 0 -> "${minutes / 60} 小时"
+        else -> "$minutes 分钟"
+    }
+
     companion object {
         private const val BASE_REQUEST_CODE = 50000
         private const val MAX_SCHEDULED_ALARMS = 56
         private const val TEST_NOTIFICATION_ID = 49999
         private const val WIDGET_REFRESH_REQUEST_CODE = 50999
+        private const val TODO_BASE_REQUEST_CODE = 52000
+        private const val MAX_TODO_ALARMS = 40
     }
 }

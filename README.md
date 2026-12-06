@@ -20,6 +20,9 @@
 - **准时可靠的本地上课提醒**：
   - 支持单节课前提前 `1~120` 分钟提醒、今日课程早间播报、明日课程晚间预告、跳过周末与 3 种独立通知样式（响铃与震动 / 仅震动 / 静默通知）；
   - 内置「通知权限 / 精确闹钟 / 电池策略」三项实时自检、未来 7 天排期预览、触发后滚动续排以及手机重启/改时区自动恢复
+- **待办与通知中心（纯离线粘贴智能提取）**：
+  - 独立「待办」底栏，支持搜索框、顶部 3 枚分类统计卡（待办 / 课表异动 / 通知原文）、课程色点关联、不足 24 小时红框动态倒计时与一键「标记完成」；
+  - 支持免登录「粘贴通知智能提取」：复制学习通或微信群里的作业/调课通知，纯本地规则自动识别课程名、截止时间与教室变更，并支持截止前本地闹钟提醒
 - **节假日调休全链路联动**：
   - 支持配置「放假停课」与「调休补课」（支持按原日期继承单双周或按本周星期几补课）；
   - 一次设置，周课表、今日课表、3 款桌面小组件、课前提醒与 `.ics` 日历导出同步生效
@@ -53,8 +56,8 @@
 
 ## 四、开发者说明（多模块架构）
 
-- `:core-model` — 纯 Kotlin 领域模型（课程/排课 1 对 N、显式周次数组、自定义起止时间 `isCustomTime`、节假日调休解析器 `ScheduleDateResolver`）与 L1~L4 分级校验器
-- `:core-database` — Room 本地离线 SQLite 存储（v2 无损迁移，含 `schedules` / `time_slots` / `courses` / `course_sessions` / `schedule_adjustments`）与事务化导入仓库
+- `:core-model` — 纯 Kotlin 领域模型（课程/排课 1 对 N、显式周次数组、自定义起止时间 `isCustomTime`、节假日调休解析器 `ScheduleDateResolver`、待办与本地通知提取引擎 `NoticeSmartParser`）与 L1~L4 分级校验器
+- `:core-database` — Room 本地离线 SQLite 存储（v3 无损迁移，含 `schedules` / `time_slots` / `courses` / `course_sessions` / `schedule_adjustments` / `campus_items`）与事务化导入仓库
 - `:feature-import-export` — 自动格式探测、简时标准 JSON 编解码、拾光课程表双向无损适配与 RFC 5545 `.ics` 系统日历导出器
 - `:feature-ocr` — 纯 Kotlin PP-OCRv4 DBNet 提框与 CTC 解码、繁转简与教务纠错、二维课表还原、以及通用教务网页 DOM 解析器
 - `:app` — Jetpack Compose (Material 3) 界面、ONNX Runtime 端侧离线推理、原生教务浏览器、本地滚动提醒调度与 3 款原生桌面小组件

@@ -6,7 +6,9 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import io.github.openschedule.core.database.dao.CampusItemDao
 import io.github.openschedule.core.database.dao.ScheduleDao
+import io.github.openschedule.core.database.entity.CampusItemEntity
 import io.github.openschedule.core.database.entity.CourseEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
 import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
@@ -19,13 +21,15 @@ import io.github.openschedule.core.database.entity.TimeSlotEntity
         TimeSlotEntity::class,
         CourseEntity::class,
         CourseSessionEntity::class,
-        ScheduleAdjustmentEntity::class
+        ScheduleAdjustmentEntity::class,
+        CampusItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun scheduleDao(): ScheduleDao
+    abstract fun campusItemDao(): CampusItemDao
 
     companion object {
         @Volatile
@@ -57,6 +61,42 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 -> v3 无损升级：新增校园待办/课表异动/通知表 campus_items，保留全部已有课表与调休 */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `campus_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `course_name` TEXT NOT NULL,
+                        `color_hex` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `due_at_millis` INTEGER,
+                        `remind_before_minutes` INTEGER NOT NULL,
+                        `is_completed` INTEGER NOT NULL,
+                        `completed_at_millis` INTEGER,
+                        `source_text` TEXT NOT NULL,
+                        `created_at_millis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_campus_items_category`
+                    ON `campus_items` (`category`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_campus_items_is_completed_due_at_millis`
+                    ON `campus_items` (`is_completed`, `due_at_millis`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -64,7 +104,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "open_schedule.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

@@ -41,7 +41,8 @@ enum class ThemeMode(val label: String) {
 /** 应用默认启动页 */
 enum class StartPage(val label: String, val tabIndex: Int) {
     TODAY("今日课表", 0),
-    WEEK("课表", 1)
+    WEEK("课表", 1),
+    TODO("待办", 2)
 }
 
 /** 本地轻量偏好存储（SharedPreferences 封装，纯离线零额外依赖） */

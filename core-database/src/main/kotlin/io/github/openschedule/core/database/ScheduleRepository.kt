@@ -1,6 +1,7 @@
 package io.github.openschedule.core.database
 
 import androidx.room.withTransaction
+import io.github.openschedule.core.database.entity.CampusItemEntity
 import io.github.openschedule.core.database.entity.CourseEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
 import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
@@ -8,6 +9,8 @@ import io.github.openschedule.core.database.entity.ScheduleEntity
 import io.github.openschedule.core.database.entity.ScheduleWithDetailsRelation
 import io.github.openschedule.core.database.entity.TimeSlotEntity
 import io.github.openschedule.core.model.AdjustmentType
+import io.github.openschedule.core.model.CampusItem
+import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
@@ -32,6 +35,7 @@ import java.util.UUID
 /** 课表本地仓库：统一封装事务导入、单课维护与实体映射 */
 class ScheduleRepository(private val database: AppDatabase) {
     private val dao = database.scheduleDao()
+    private val campusItemDao = database.campusItemDao()
     private val json = Json { ignoreUnknownKeys = true }
 
     fun observeAllSchedules(): Flow<List<ScheduleConfig>> =
@@ -39,6 +43,39 @@ class ScheduleRepository(private val database: AppDatabase) {
 
     fun observeCurrentScheduleBundle(): Flow<ScheduleBundle?> =
         dao.observeCurrentScheduleDetails().map { it?.toDomain() }
+
+    /** 实时观察全部校园待办、课表异动与通知记录 */
+    fun observeCampusItems(): Flow<List<CampusItem>> =
+        campusItemDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    suspend fun getActiveRemindableCampusItemsOnce(): List<CampusItem> =
+        campusItemDao.getActiveRemindableOnce().map { it.toDomain() }
+
+    suspend fun upsertCampusItem(item: CampusItem): Long {
+        val entity = item.toEntity()
+        return if (entity.id > 0L) {
+            campusItemDao.update(entity)
+            entity.id
+        } else {
+            campusItemDao.insert(entity)
+        }
+    }
+
+    suspend fun setCampusItemCompleted(id: Long, completed: Boolean) {
+        campusItemDao.setCompleted(
+            id = id,
+            completed = completed,
+            completedAt = if (completed) System.currentTimeMillis() else null
+        )
+    }
+
+    suspend fun deleteCampusItem(id: Long) {
+        campusItemDao.deleteById(id)
+    }
+
+    suspend fun clearCompletedCampusItems() {
+        campusItemDao.deleteAllCompleted()
+    }
 
     /** 首次启动确保存在一个默认课表 */
     suspend fun ensureDefaultSchedule() {
@@ -419,5 +456,35 @@ class ScheduleRepository(private val database: AppDatabase) {
         location = location.trim(),
         teacherOverride = teacherOverride.trim(),
         sourceType = source.name
+    )
+
+    private fun CampusItemEntity.toDomain() = CampusItem(
+        id = id,
+        category = runCatching { CampusItemCategory.valueOf(category) }.getOrDefault(CampusItemCategory.TODO),
+        courseName = courseName,
+        colorHex = colorHex,
+        title = title,
+        content = content,
+        dueAtMillis = dueAtMillis,
+        remindBeforeMinutes = remindBeforeMinutes,
+        isCompleted = isCompleted,
+        completedAtMillis = completedAtMillis,
+        sourceText = sourceText,
+        createdAtMillis = createdAtMillis
+    )
+
+    private fun CampusItem.toEntity() = CampusItemEntity(
+        id = id,
+        category = category.name,
+        courseName = courseName.trim(),
+        colorHex = if (CoursePalette.isValidHexColor(colorHex)) colorHex else "#FFCC99",
+        title = title.trim(),
+        content = content.trim(),
+        dueAtMillis = dueAtMillis,
+        remindBeforeMinutes = remindBeforeMinutes.coerceAtLeast(0),
+        isCompleted = isCompleted,
+        completedAtMillis = completedAtMillis,
+        sourceText = sourceText.trim(),
+        createdAtMillis = createdAtMillis
     )
 }

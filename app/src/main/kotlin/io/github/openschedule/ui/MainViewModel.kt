@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.openschedule.BuildConfig
 import io.github.openschedule.core.database.ScheduleRepository
 import io.github.openschedule.core.model.AdjustmentType
+import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.Course
 import io.github.openschedule.core.model.DefaultTimeSlots
 import io.github.openschedule.core.model.ImportStrategy
@@ -101,6 +102,9 @@ class MainViewModel(
     val currentBundle: StateFlow<ScheduleBundle?> = repository.observeCurrentScheduleBundle()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val campusItems: StateFlow<List<CampusItem>> = repository.observeCampusItems()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val displaySettings: StateFlow<DisplaySettings> = appPreferences.displaySettings
     val reminderSettings: StateFlow<ReminderSettings> = appPreferences.reminderSettings
     val themeMode: StateFlow<ThemeMode> = appPreferences.themeMode
@@ -147,6 +151,13 @@ class MainViewModel(
                     reminderScheduler.reschedule(bundle, settings)
                     _upcomingReminders.value = reminderScheduler.previewUpcoming(bundle, settings, limit = 10)
                     onRefreshWidgets()
+                }
+        }
+        // 当待办列表或提醒样式变化时，自动同步截止前本地闹钟
+        viewModelScope.launch {
+            combine(campusItems, reminderSettings) { items, settings -> items to settings.alertStyle }
+                .collect { (items, style) ->
+                    reminderScheduler.rescheduleTodoReminders(items, style)
                 }
         }
     }
@@ -371,6 +382,45 @@ class MainViewModel(
         val bundle = currentBundle.value ?: return null
         val minutes = if (reminderSettings.value.enabled) reminderSettings.value.minutesBefore else 0
         return IcsExporter.export(bundle = bundle, alarmMinutesBefore = minutes)
+    }
+
+    // ---------- 校园待办 / 课表异动 / 通知管理 ----------
+
+    fun saveCampusItem(item: CampusItem) {
+        if (item.title.trim().isBlank()) {
+            _toastMessage.value = "标题不能为空"
+            return
+        }
+        viewModelScope.launch {
+            repository.upsertCampusItem(item)
+            val hint = if (item.dueAtMillis != null && item.remindBeforeMinutes > 0 && !item.isCompleted) {
+                "已保存「${item.title.trim()}」并安排截止前提醒"
+            } else {
+                "已保存「${item.title.trim()}」"
+            }
+            _toastMessage.value = hint
+        }
+    }
+
+    fun toggleCampusItemCompleted(id: Long, completed: Boolean) {
+        viewModelScope.launch {
+            repository.setCampusItemCompleted(id, completed)
+            _toastMessage.value = if (completed) "已标记完成" else "已恢复为待处理"
+        }
+    }
+
+    fun deleteCampusItem(id: Long) {
+        viewModelScope.launch {
+            repository.deleteCampusItem(id)
+            _toastMessage.value = "已删除该记录"
+        }
+    }
+
+    fun clearCompletedCampusItems() {
+        viewModelScope.launch {
+            repository.clearCompletedCampusItems()
+            _toastMessage.value = "已清空已完成记录"
+        }
     }
 
     // ---------- 多份课表管理 ----------

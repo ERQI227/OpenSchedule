@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.AlertDialog
@@ -72,6 +73,7 @@ import io.github.openschedule.ui.schedule.ScheduleImageExporter
 import io.github.openschedule.ui.schedule.TodayScheduleScreen
 import io.github.openschedule.ui.schedule.WeekScheduleScreen
 import io.github.openschedule.ui.theme.OpenScheduleTheme
+import io.github.openschedule.ui.todo.TodoHubScreen
 import io.github.openschedule.widget.ScheduleWidgetUpdater
 
 private data class IncomingRouteRequest(
@@ -153,7 +155,7 @@ class MainActivity : ComponentActivity() {
                 if (bitmap != null) {
                     pendingRoute = IncomingRouteRequest(
                         id = System.nanoTime(),
-                        tabIndex = 2,
+                        tabIndex = 3,
                         mineSubPage = MineSubPage.IMPORT_EXPORT,
                         importExportTab = ImportExportTab.OCR
                     )
@@ -170,7 +172,7 @@ class MainActivity : ComponentActivity() {
                 if (!text.isNullOrBlank()) {
                     pendingRoute = IncomingRouteRequest(
                         id = System.nanoTime(),
-                        tabIndex = 2,
+                        tabIndex = 3,
                         mineSubPage = MineSubPage.IMPORT_EXPORT,
                         importExportTab = ImportExportTab.JSON
                     )
@@ -218,6 +220,7 @@ private fun OpenScheduleRoot(
 
     val allSchedules by viewModel.allSchedules.collectAsStateWithLifecycle()
     val currentBundle by viewModel.currentBundle.collectAsStateWithLifecycle()
+    val campusItems by viewModel.campusItems.collectAsStateWithLifecycle()
     val selectedWeek by viewModel.selectedWeek.collectAsStateWithLifecycle()
     val displaySettings by viewModel.displaySettings.collectAsStateWithLifecycle()
     val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
@@ -247,6 +250,7 @@ private fun OpenScheduleRoot(
     val navItems = listOf(
         "今日课表" to Icons.Default.Today,
         "课表" to Icons.Default.CalendarMonth,
+        "待办" to Icons.Default.NotificationsNone,
         "我的" to Icons.Default.Person
     )
 
@@ -258,8 +262,8 @@ private fun OpenScheduleRoot(
                     NavigationBarItem(
                         selected = selectedTab == index,
                         onClick = {
-                            // 从「我的」子页切换至今日课表/课表，或从课表切回「我的」，或再次点击「我的」，均重置回到「我的」主页
-                            if (selectedTab != index || index == 2) {
+                            // 从「我的」子页切换至其他 Tab，或从其他 Tab 切回「我的」，或再次点击「我的」，均重置回到「我的」主页
+                            if (selectedTab != index || index == 3) {
                                 mineSubPage = MineSubPage.HOME
                             }
                             selectedTab = index
@@ -296,7 +300,17 @@ private fun OpenScheduleRoot(
                     }
                 )
 
-                2 -> MineTabRoot(
+                2 -> TodoHubScreen(
+                    bundle = currentBundle,
+                    items = campusItems,
+                    onSaveItem = viewModel::saveCampusItem,
+                    onToggleComplete = viewModel::toggleCampusItemCompleted,
+                    onDeleteItem = viewModel::deleteCampusItem,
+                    onClearCompleted = viewModel::clearCompletedCampusItems,
+                    onShowMessage = viewModel::showToast
+                )
+
+                3 -> MineTabRoot(
                     subPage = mineSubPage,
                     importExportTab = importExportTab,
                     onNavigateSubPage = { mineSubPage = it },

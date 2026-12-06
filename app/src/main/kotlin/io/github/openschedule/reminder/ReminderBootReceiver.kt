@@ -23,15 +23,14 @@ class ReminderBootReceiver : BroadcastReceiver() {
         // 开机、时间/时区变更或应用更新时，同步刷新桌面小组件
         ScheduleWidgetUpdater.refreshAll(context)
         val settings = app.appPreferences.reminderSettings.value
-        if (!settings.enabled && !settings.morningSummaryEnabled && !settings.eveningPreviewEnabled) {
-            return
-        }
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val bundle = app.repository.getCurrentScheduleBundleOnce()
                 app.reminderScheduler.reschedule(bundle, settings)
+                val todoItems = app.repository.getActiveRemindableCampusItemsOnce()
+                app.reminderScheduler.rescheduleTodoReminders(todoItems, settings.alertStyle)
             } catch (_: Throwable) {
                 // 静默兜底，防止异常影响系统广播队列
             } finally {

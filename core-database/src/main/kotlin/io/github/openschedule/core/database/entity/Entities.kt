@@ -140,3 +140,25 @@ data class ScheduleWithDetailsRelation(
     )
     val adjustments: List<ScheduleAdjustmentEntity>
 )
+
+@Entity(
+    tableName = "campus_items",
+    indices = [
+        Index(value = ["category"]),
+        Index(value = ["is_completed", "due_at_millis"])
+    ]
+)
+data class CampusItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val category: String,
+    @ColumnInfo(name = "course_name") val courseName: String,
+    @ColumnInfo(name = "color_hex") val colorHex: String,
+    val title: String,
+    val content: String,
+    @ColumnInfo(name = "due_at_millis") val dueAtMillis: Long?,
+    @ColumnInfo(name = "remind_before_minutes") val remindBeforeMinutes: Int,
+    @ColumnInfo(name = "is_completed") val isCompleted: Boolean,
+    @ColumnInfo(name = "completed_at_millis") val completedAtMillis: Long?,
+    @ColumnInfo(name = "source_text") val sourceText: String,
+    @ColumnInfo(name = "created_at_millis") val createdAtMillis: Long
+)
