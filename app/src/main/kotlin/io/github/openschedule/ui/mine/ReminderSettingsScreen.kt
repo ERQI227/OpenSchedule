@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -327,17 +328,27 @@ internal fun ReminderSettingsScreen(
 
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             listOf(5, 10, 15, 20, 30, 45).forEach { minutes ->
-                                FilterChip(
-                                    selected = settings.minutesBefore == minutes,
+                                val selected = settings.minutesBefore == minutes
+                                Surface(
                                     onClick = {
                                         customMinutesText = minutes.toString()
                                         onUpdateSettings(settings.copy(minutesBefore = minutes))
                                     },
-                                    label = { Text("${minutes}分钟") }
-                                )
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = "${minutes}分钟",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -407,7 +418,7 @@ internal fun ReminderSettingsScreen(
                     }
                 }
 
-                // 5. 提醒样式选择
+                // 5. 提醒样式选择（与全局一致的分段胶囊样式）
                 SectionTitle("提醒提示样式")
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -415,19 +426,48 @@ internal fun ReminderSettingsScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                         ) {
-                            ReminderAlertStyle.entries.forEach { style ->
-                                FilterChip(
-                                    selected = settings.alertStyle == style,
-                                    onClick = { onUpdateSettings(settings.copy(alertStyle = style)) },
-                                    label = { Text(style.label, fontSize = 12.sp, maxLines = 1) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ReminderAlertStyle.entries.forEach { style ->
+                                    val selected = settings.alertStyle == style
+                                    Surface(
+                                        onClick = { onUpdateSettings(settings.copy(alertStyle = style)) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = style.label,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         Text(

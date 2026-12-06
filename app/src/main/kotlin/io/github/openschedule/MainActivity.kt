@@ -13,12 +13,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -385,7 +380,7 @@ private fun OpenScheduleRoot(
         }
     }
 
-    // 导出高清课表长图弹窗（默认浅色清爽风，与当前周课表所见一致，支持保存到相册或调起系统分享）
+    // 保存高清课表长图弹窗（仅保存到系统相册，无分享入口）
     exportImageRequest?.let { (targetBundle, targetWeek, _) ->
         val fileBaseName = "OpenSchedule_${targetBundle.schedule.name}_W$targetWeek"
             .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
@@ -395,90 +390,53 @@ private fun OpenScheduleRoot(
             shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
-                    text = "导出第 $targetWeek 周课表长图",
+                    text = "保存第 $targetWeek 周课表图片",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(
-                        text = "离线渲染 1440px 浅色高清课表（同步当前周课表显示与调休标记），适合设为锁屏壁纸或分享给同学。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            enabled = !isExportingImage,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                isExportingImage = true
-                                scope.launch {
-                                    val res = withContext(Dispatchers.Default) {
-                                        val bmp = ScheduleImageExporter.renderWeekBitmap(
-                                            bundle = targetBundle,
-                                            week = targetWeek,
-                                            showWeekend = displaySettings.showWeekend,
-                                            darkMode = false,
-                                            showNonCurrentWeek = displaySettings.showNonCurrentWeekCourses
-                                        )
-                                        try {
-                                            ScheduleImageExporter.shareImage(context, bmp, "$fileBaseName.png")
-                                        } finally {
-                                            bmp.recycle()
-                                        }
-                                    }
-                                    isExportingImage = false
-                                    exportImageRequest = null
-                                    res.onFailure { err ->
-                                        viewModel.showToast("分享课表图片失败：${err.message}")
-                                    }
-                                }
-                            }
-                        ) {
-                            Text("分享图片")
-                        }
-                        Button(
-                            enabled = !isExportingImage,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                isExportingImage = true
-                                scope.launch {
-                                    val res = withContext(Dispatchers.Default) {
-                                        val bmp = ScheduleImageExporter.renderWeekBitmap(
-                                            bundle = targetBundle,
-                                            week = targetWeek,
-                                            showWeekend = displaySettings.showWeekend,
-                                            darkMode = false,
-                                            showNonCurrentWeek = displaySettings.showNonCurrentWeekCourses
-                                        )
-                                        try {
-                                            ScheduleImageExporter.saveToGallery(context, bmp, "$fileBaseName.png")
-                                        } finally {
-                                            bmp.recycle()
-                                        }
-                                    }
-                                    isExportingImage = false
-                                    exportImageRequest = null
-                                    res.onSuccess { path ->
-                                        viewModel.showToast("已保存到 $path")
-                                    }.onFailure { err ->
-                                        viewModel.showToast("保存课表图片失败：${err.message}")
-                                    }
-                                }
-                            }
-                        ) {
-                            Text(if (isExportingImage) "生成中..." else "保存到相册")
-                        }
-                    }
-                }
+                Text(
+                    text = "离线渲染 1440px 浅色高清课表（同步当前周课表显示与调休标记）并保存到系统相册。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             },
             confirmButton = {
+                Button(
+                    enabled = !isExportingImage,
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        isExportingImage = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.Default) {
+                                val bmp = ScheduleImageExporter.renderWeekBitmap(
+                                    bundle = targetBundle,
+                                    week = targetWeek,
+                                    showWeekend = displaySettings.showWeekend,
+                                    darkMode = false,
+                                    showNonCurrentWeek = displaySettings.showNonCurrentWeekCourses
+                                )
+                                try {
+                                    ScheduleImageExporter.saveToGallery(context, bmp, "$fileBaseName.png")
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            }
+                            isExportingImage = false
+                            exportImageRequest = null
+                            res.onSuccess { path ->
+                                viewModel.showToast("已保存到 $path")
+                            }.onFailure { err ->
+                                viewModel.showToast("保存课表图片失败：${err.message}")
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isExportingImage) "保存中..." else "保存到相册")
+                }
+            },
+            dismissButton = {
                 TextButton(
                     enabled = !isExportingImage,
                     onClick = { exportImageRequest = null }
