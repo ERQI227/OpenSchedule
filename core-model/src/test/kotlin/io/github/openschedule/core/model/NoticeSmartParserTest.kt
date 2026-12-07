@@ -2,6 +2,7 @@ package io.github.openschedule.core.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -110,5 +111,110 @@ class NoticeSmartParserTest {
         assertNotNull(draft.dueAtMillis)
         val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
         assertEquals(LocalDateTime.of(2026, 12, 6, 17, 0), parsedDt)
+    }
+
+    @Test
+    fun `parses structured internship notice with tortoise brackets and earlier gather time`() {
+        val text = """
+            重要通知
+            事项：〔岗位认知实习〕
+            时间：〔12月10日13：30出发，本周四下午〕大家需要在13:15前集合，清点人数
+            地点：〔湖北科技馆〕
+            方式：〔校车接送〕
+            参加人员：〔全体人员〕
+            跟队老师：鲍毅
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, LocalDateTime.of(2026, 12, 7, 16, 0), zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("岗位认知实习", draft.title)
+        assertEquals("湖北科技馆", draft.locationHint)
+        assertNotNull(draft.dueAtMillis)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        // 同日优先提取更早的集合时间 13:15，避免错过集合清点人数
+        assertEquals(LocalDateTime.of(2026, 12, 10, 13, 15), parsedDt)
+    }
+
+    @Test
+    fun `parses lecture notice with Chinese half-hour expression and corner brackets`() {
+        val text = """
+            【学术讲座】
+            主题：「大模型时代的前端工程实践」
+            主讲人：李明教授
+            时间：明天晚上7点半
+            地点：【学术报告厅201】
+            参与人员：全院本科生
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, fixedNow, zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("大模型时代的前端工程实践", draft.title)
+        assertEquals("学术报告厅201", draft.locationHint)
+        assertEquals("学术讲座", draft.courseName)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 2, 19, 30), parsedDt)
+    }
+
+    @Test
+    fun `parses class meeting structured key-value notice without picking host or attendees`() {
+        val text = """
+            紧急通知
+            参会人员：软件2401全体同学
+            主持人：张班长
+            会议内容：期末考试诚信教育主题班会
+            会议时间：12月12日 19:00
+            会议地点：明理楼B302
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, fixedNow, zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("期末考试诚信教育主题班会", draft.title)
+        assertEquals("明理楼B302", draft.locationHint)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 12, 19, 0), parsedDt)
+    }
+
+    @Test
+    fun `parses exam notice with exam room and subject`() {
+        val text = """
+            考试科目：高等数学A
+            考试时间：2026-12-20 09:00
+            考场：教一楼402
+            注意事项：请携带学生证与身份证
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, fixedNow, zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("高等数学A", draft.courseName)
+        assertEquals("高等数学A", draft.title)
+        assertEquals("教一楼402", draft.locationHint)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 20, 9, 0), parsedDt)
+    }
+
+    @Test
+    fun `parses fitness test notice with gather location and skips generic header`() {
+        val text = """
+            重要通知
+            各位同学：
+            本周末体测补测将于本周六上午9:00开始，请提前15分钟到场热身。
+            集合地点：东区田径场主席台
+            着装要求：运动服与运动鞋
+        """.trimIndent()
+        val draft = NoticeSmartParser.parse(text, knownCourses, fixedNow, zone)
+
+        assertEquals(CampusItemCategory.TODO, draft.category)
+        assertEquals("体测", draft.title)
+        assertEquals("东区田径场主席台", draft.locationHint)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 5, 9, 0), parsedDt)
+    }
+
+    @Test
+    fun `handles blank input safely`() {
+        val draft = NoticeSmartParser.parse("   \n  ", knownCourses, fixedNow, zone)
+        assertEquals("", draft.title)
+        assertNull(draft.dueAtMillis)
+        assertNull(draft.locationHint)
     }
 }
