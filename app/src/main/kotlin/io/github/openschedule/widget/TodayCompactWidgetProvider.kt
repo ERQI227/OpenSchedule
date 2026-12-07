@@ -27,7 +27,19 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        val pendingResult = goAsync()
+        updateWidgets(context, appWidgetManager, appWidgetIds, goAsync())
+    }
+
+    internal fun updateWidgets(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        pendingResult: PendingResult? = null
+    ) {
+        if (appWidgetIds.isEmpty()) {
+            pendingResult?.finish()
+            return
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val app = context.applicationContext as? OpenScheduleApplication
@@ -59,8 +71,14 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_today_compact)
-                    views.setInt(R.id.iv_widget_bg, "setColorFilter", palette.bgTintColor)
-                    views.setInt(R.id.iv_widget_bg, "setImageAlpha", palette.bgAlpha)
+                    WidgetThemeHelper.applyCardBackground(
+                        views = views,
+                        bgViewId = R.id.iv_widget_bg,
+                        palette = palette,
+                        widthPx = 260,
+                        heightPx = 260,
+                        cornerRadiusPx = 36f
+                    )
                     views.setTextViewText(R.id.tv_compact_date, dateTitle)
                     views.setTextColor(R.id.tv_compact_date, palette.textPrimary)
                     views.setTextViewText(
@@ -72,6 +90,7 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                         }
                     )
                     views.setTextColor(R.id.tv_compact_week, palette.badgeText)
+                    views.setInt(R.id.tv_compact_week, "setBackgroundResource", palette.badgeBgRes)
 
                     if (feed.courses.isEmpty() && feed.todos.isEmpty()) {
                         views.setTextViewText(R.id.tv_compact_empty_title, "今明均无课与待办")
@@ -124,7 +143,7 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
             } catch (_: Throwable) {
                 // 静默兜底
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

@@ -23,7 +23,19 @@ class NextClassWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        val pendingResult = goAsync()
+        updateWidgets(context, appWidgetManager, appWidgetIds, goAsync())
+    }
+
+    internal fun updateWidgets(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        pendingResult: PendingResult? = null
+    ) {
+        if (appWidgetIds.isEmpty()) {
+            pendingResult?.finish()
+            return
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val app = context.applicationContext as? OpenScheduleApplication
@@ -33,10 +45,17 @@ class NextClassWidgetProvider : AppWidgetProvider() {
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_next_class)
-                    views.setInt(R.id.iv_widget_bg, "setColorFilter", palette.bgTintColor)
-                    views.setInt(R.id.iv_widget_bg, "setImageAlpha", palette.bgAlpha)
+                    WidgetThemeHelper.applyCardBackground(
+                        views = views,
+                        bgViewId = R.id.iv_widget_bg,
+                        palette = palette,
+                        widthPx = 260,
+                        heightPx = 260,
+                        cornerRadiusPx = 36f
+                    )
                     views.setTextViewText(R.id.tv_next_badge, snapshot.badgeText)
                     views.setTextColor(R.id.tv_next_badge, palette.badgeText)
+                    views.setInt(R.id.tv_next_badge, "setBackgroundResource", palette.badgeBgRes)
                     views.setTextViewText(R.id.tv_next_week, snapshot.weekLabel)
                     views.setTextColor(R.id.tv_next_week, palette.textMuted)
                     views.setTextViewText(R.id.tv_next_course_name, snapshot.courseName)
@@ -68,7 +87,7 @@ class NextClassWidgetProvider : AppWidgetProvider() {
             } catch (_: Throwable) {
                 // 静默兜底
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

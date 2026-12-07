@@ -44,8 +44,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -303,7 +306,10 @@ internal fun AppearanceSettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    // 模拟手机桌面壁纸上的小组件实时预览
+                    // 模拟手机桌面壁纸上的小组件实时预览（拖动滑块即时预览，松手时再下发小组件广播，防止国产桌面高频限流）
+                    var draftWidgetOpacity by remember(widgetAppearance.bgOpacityPercent) {
+                        mutableFloatStateOf(widgetAppearance.bgOpacityPercent.toFloat())
+                    }
                     val previewLightText = when (widgetAppearance.styleMode) {
                         WidgetStyleMode.DARK, WidgetStyleMode.TRANSPARENT_LIGHT_TEXT -> true
                         WidgetStyleMode.LIGHT, WidgetStyleMode.TRANSPARENT_DARK_TEXT -> false
@@ -314,7 +320,7 @@ internal fun AppearanceSettingsScreen(
                         WidgetStyleMode.LIGHT, WidgetStyleMode.TRANSPARENT_DARK_TEXT -> Color(0xFFFFFFFF)
                         WidgetStyleMode.FOLLOW_SYSTEM -> if (isDark) Color(0xFF0F172A) else Color(0xFFFFFFFF)
                     }
-                    val previewBgAlpha = (widgetAppearance.bgOpacityPercent / 100f).coerceIn(0f, 1f)
+                    val previewBgAlpha = (draftWidgetOpacity / 100f).coerceIn(0f, 1f)
                     val desktopGradient = if (previewLightText) {
                         listOf(Color(0xFF0F2027), Color(0xFF203A43), Color(0xFF2C5364))
                     } else {
@@ -390,21 +396,33 @@ internal fun AppearanceSettingsScreen(
                         ) {
                             Text("小组件背景不透明度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                text = "${widgetAppearance.bgOpacityPercent}%",
+                                text = "${draftWidgetOpacity.roundToInt()}%",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Slider(
-                            value = widgetAppearance.bgOpacityPercent.toFloat(),
-                            onValueChange = { v ->
+                            value = draftWidgetOpacity,
+                            onValueChange = { draftWidgetOpacity = it },
+                            onValueChangeFinished = {
                                 onUpdateWidgetAppearance(
-                                    widgetAppearance.copy(bgOpacityPercent = v.roundToInt().coerceIn(0, 100))
+                                    widgetAppearance.copy(bgOpacityPercent = draftWidgetOpacity.roundToInt().coerceIn(0, 100))
                                 )
                             },
                             valueRange = 0f..100f
                         )
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                onUpdateWidgetAppearance(
+                                    widgetAppearance.copy(bgOpacityPercent = draftWidgetOpacity.roundToInt().coerceIn(0, 100))
+                                )
+                                onShowMessage("已向桌面小组件发送外观刷新")
+                            }
+                        ) {
+                            Text("立即应用并刷新桌面小组件")
+                        }
                     }
                 }
             }

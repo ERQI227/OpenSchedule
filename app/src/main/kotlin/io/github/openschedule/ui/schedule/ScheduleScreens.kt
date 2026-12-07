@@ -464,7 +464,8 @@ fun WeekScheduleScreen(
                             .verticalScroll(pageScrollState)
                     ) {
                         Row(modifier = Modifier.fillMaxWidth()) {
-                            // 左侧节次与作息时间列（有壁纸时自动启用半透明磨砂底色）
+                            // 左侧节次与作息时间列（有壁纸时自动启用半透明磨砂底色，并柔和网格线）
+                            val timeAxisBorderAlpha = if (hasWallpaper || cardOpacity < 0.98f) 0.16f else 0.28f
                             Column(
                                 modifier = Modifier
                                     .width(40.dp)
@@ -476,7 +477,7 @@ fun WeekScheduleScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(nodeHeight)
-                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = timeAxisBorderAlpha)),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {
@@ -559,18 +560,6 @@ fun WeekScheduleScreen(
                                         .weight(1f)
                                         .height(nodeHeight * maxNodes)
                                 ) {
-                                    // 背景分隔线
-                                    Column(modifier = Modifier.fillMaxSize()) {
-                                        for (node in 1..maxNodes) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(nodeHeight)
-                                                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                            )
-                                        }
-                                    }
-
                                     val primaryTextBase = if (isDark) Color(0xFFF1F5F9) else Color(0xFF1F2937)
                                     val secondaryTextBase = if (isDark) Color(0xFFCBD5E1) else Color(0xFF374151)
                                     val surfaceCanvasColor = MaterialTheme.colorScheme.surface
@@ -631,6 +620,33 @@ fun WeekScheduleScreen(
                                             }
                                         }
                                         picked
+                                    }
+
+                                    // 记录被课程卡片占用的节次：被卡片覆盖的格子不再绘制背景网格线，
+                                    // 彻底避免降低卡片透明度后第 1-2 节之间的横线穿透卡片内部显得割裂。
+                                    val occupiedNodes = buildSet {
+                                        visibleActiveItems.forEach { addAll(visualRange(it.session)) }
+                                        visibleInactiveItems.forEach { addAll(visualRange(it.second)) }
+                                    }
+                                    val gridLineAlpha = if (hasWallpaper || cardOpacity < 0.98f) 0.12f else 0.22f
+                                    val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = gridLineAlpha)
+
+                                    // 仅在空白节次绘制极轻背景网格线
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        for (node in 1..maxNodes) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(nodeHeight)
+                                                    .then(
+                                                        if (node !in occupiedNodes) {
+                                                            Modifier.border(0.5.dp, gridLineColor)
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                            )
+                                        }
                                     }
 
                                     // 先绘制非本周课程（采用 100% 不透明柔和浅化混合色，既区分非本周又彻底杜绝透底重影）

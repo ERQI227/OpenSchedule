@@ -34,7 +34,19 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        val pendingResult = goAsync()
+        updateWidgets(context, appWidgetManager, appWidgetIds, goAsync())
+    }
+
+    internal fun updateWidgets(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        pendingResult: PendingResult? = null
+    ) {
+        if (appWidgetIds.isEmpty()) {
+            pendingResult?.finish()
+            return
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val app = context.applicationContext as? OpenScheduleApplication
@@ -66,12 +78,19 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_today_schedule)
-                    views.setInt(R.id.iv_widget_bg, "setColorFilter", palette.bgTintColor)
-                    views.setInt(R.id.iv_widget_bg, "setImageAlpha", palette.bgAlpha)
+                    WidgetThemeHelper.applyCardBackground(
+                        views = views,
+                        bgViewId = R.id.iv_widget_bg,
+                        palette = palette,
+                        widthPx = 420,
+                        heightPx = 220,
+                        cornerRadiusPx = 34f
+                    )
                     views.setTextViewText(R.id.tv_widget_date, dateTitle)
                     views.setTextColor(R.id.tv_widget_date, palette.textPrimary)
                     views.setTextViewText(R.id.tv_widget_week, weekLabel)
                     views.setTextColor(R.id.tv_widget_week, palette.badgeText)
+                    views.setInt(R.id.tv_widget_week, "setBackgroundResource", palette.badgeBgRes)
                     val countSummary = buildList {
                         add(if (feed.courses.isEmpty()) "无课" else "共${feed.courses.size}节")
                         if (feed.todos.isNotEmpty()) add("${feed.todos.size}待办")
@@ -145,7 +164,7 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
             } catch (_: Throwable) {
                 // 静默兜底，防止异常阻塞 Launcher 更新
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

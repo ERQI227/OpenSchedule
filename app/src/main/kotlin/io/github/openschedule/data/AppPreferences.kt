@@ -133,10 +133,11 @@ class AppPreferences(context: Context) {
 
     fun updateWidgetAppearance(settings: WidgetAppearanceSettings) {
         val normalized = settings.copy(bgOpacityPercent = settings.bgOpacityPercent.coerceIn(0, 100))
+        // 同步提交，确保紧随其后的小组件刷新广播 100% 读到最新透明度与配色
         prefs.edit()
             .putString(KEY_WIDGET_STYLE_MODE, normalized.styleMode.name)
             .putInt(KEY_WIDGET_BG_OPACITY, normalized.bgOpacityPercent)
-            .apply()
+            .commit()
         _widgetAppearance.value = normalized
     }
 
