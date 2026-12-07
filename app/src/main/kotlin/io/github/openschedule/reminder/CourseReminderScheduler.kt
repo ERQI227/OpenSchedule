@@ -92,12 +92,22 @@ class CourseReminderScheduler(private val context: Context) {
         // 即使提醒总开关关闭，只要桌面放置了小组件也维持一次课间/零点静默刷新闹钟
         scheduleNextWidgetRefresh(bundle)
 
-        if (!settings.masterNotificationEnabled) return 0
-        val anyEnabled = settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled
-        if (!anyEnabled) return 0
+        // 上课自动静音独立于通知弹窗总开关：开启时排入未来 7 天上课静音 / 下课恢复闹钟
+        val autoMuteCount = if (settings.autoMuteEnabled) {
+            scheduleAutoMuteAlarms(bundle, settings)
+        } else {
+            0
+        }
 
-        // 每日凌晨保底续排闹钟：即便连续 7 天以上无课（寒暑假/国庆/空周），复课前也会自动续上，永不断档
-        scheduleDailyRescheduleGuard()
+        val anyNotificationEnabled = settings.masterNotificationEnabled &&
+            (settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled)
+
+        if (anyNotificationEnabled || settings.autoMuteEnabled) {
+            // 每日凌晨保底续排闹钟：即便连续 7 天以上无课（寒暑假/国庆/空周），复课前也会自动续上，永不断档
+            scheduleDailyRescheduleGuard()
+        }
+
+        if (!anyNotificationEnabled) return autoMuteCount
 
         CourseReminderReceiver.ensureChannels(context)
         val sorted = buildPlannedReminders(bundle, settings).take(MAX_SCHEDULED_ALARMS)
@@ -118,6 +128,77 @@ class CourseReminderScheduler(private val context: Context) {
             scheduleExactOrInexact(item.triggerMillis, pendingIntent)
         }
         return sorted.size
+    }
+
+    /** 排入未来 7 天的上课自动静音与下课恢复响铃闹钟（支持连堂合并、自动联动放假/调休/单节停调补课） */
+    private fun scheduleAutoMuteAlarms(bundle: ScheduleBundle, settings: ReminderSettings): Int {
+        cancelAutoMuteAlarms()
+        if (!AutoMuteHelper.hasDndPolicyAccess(context)) return 0
+
+        val now = LocalDateTime.now()
+        val today = now.toLocalDate()
+        val zone = ZoneId.systemDefault()
+        val events = mutableListOf<Pair<Long, String>>() // triggerMillis to ("MUTE" or "RESTORE")
+
+        for (dayOffset in 0..6) {
+            val targetDate = today.plusDays(dayOffset.toLong())
+            val resolvedDay = ScheduleDateResolver.resolveDay(bundle, targetDate)
+            if (resolvedDay.isHoliday) continue
+            val sessions = ScheduleDateResolver.activeSessionsForDate(
+                bundle = bundle,
+                date = targetDate,
+                respectCurrentWeek = true
+            )
+            if (sessions.isEmpty()) continue
+            val windows = AutoMuteHelper.mergeMuteWindows(
+                sessions = sessions,
+                mergeContinuous = settings.autoMuteMergeContinuous
+            )
+            for (win in windows) {
+                val startAt = LocalDateTime.of(targetDate, win.startTime)
+                val endAt = LocalDateTime.of(targetDate, win.endTime)
+                if (startAt.isAfter(now)) {
+                    events += startAt.atZone(zone).toInstant().toEpochMilli() to CourseReminderReceiver.AUTO_MUTE_ACTION_MUTE
+                }
+                if (endAt.isAfter(now)) {
+                    events += endAt.atZone(zone).toInstant().toEpochMilli() to CourseReminderReceiver.AUTO_MUTE_ACTION_RESTORE
+                }
+            }
+        }
+
+        val sorted = events.sortedBy { it.first }.take(MAX_AUTO_MUTE_ALARMS)
+        sorted.forEachIndexed { idx, (triggerMillis, action) ->
+            val requestCode = AUTO_MUTE_BASE_REQUEST_CODE + idx
+            val intent = Intent(context, CourseReminderReceiver::class.java).apply {
+                putExtra(CourseReminderReceiver.EXTRA_AUTO_MUTE_ACTION, action)
+                putExtra(CourseReminderReceiver.EXTRA_AUTO_MUTE_MODE, settings.autoMuteMode.name)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            scheduleExactOrInexact(triggerMillis, pi)
+        }
+        return sorted.size
+    }
+
+    fun cancelAutoMuteAlarms() {
+        for (index in 0 until MAX_AUTO_MUTE_ALARMS) {
+            val requestCode = AUTO_MUTE_BASE_REQUEST_CODE + index
+            val intent = Intent(context, CourseReminderReceiver::class.java)
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                alarmManager.cancel(pi)
+                pi.cancel()
+            }
+        }
     }
 
     /** 安排每日凌晨 02:30 保底续排闹钟（静默刷新未来 7 天课前与待办提醒，不弹任何通知） */
@@ -212,6 +293,7 @@ class CourseReminderScheduler(private val context: Context) {
     fun cancelAll() {
         cancelWidgetRefresh()
         cancelDailyRescheduleGuard()
+        cancelAutoMuteAlarms()
         for (index in 0 until MAX_SCHEDULED_ALARMS) {
             val requestCode = BASE_REQUEST_CODE + index
             val intent = Intent(context, CourseReminderReceiver::class.java)
@@ -493,5 +575,7 @@ class CourseReminderScheduler(private val context: Context) {
         private const val WIDGET_REFRESH_REQUEST_CODE = 50999
         private const val TODO_BASE_REQUEST_CODE = 52000
         private const val MAX_TODO_ALARMS = 40
+        private const val AUTO_MUTE_BASE_REQUEST_CODE = 54000
+        private const val MAX_AUTO_MUTE_ALARMS = 40
     }
 }

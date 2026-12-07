@@ -52,27 +52,41 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                 val datePrefix = if (feed.isShowingTomorrow) "明日 " else ""
                 val dateTitle = "$datePrefix${d.monthValue}月${d.dayOfMonth}日 ${WeekUtils.dayOfWeekName(d.dayOfWeek.value)}"
                 val weekLabel = if (bundle != null) {
-                    val w = WeekUtils.currentWeekIndex(bundle.schedule.startDate, d, bundle.schedule.totalWeeks)
+                    val w = WeekUtils.currentWeekIndex(
+                        bundle.schedule.startDate,
+                        d,
+                        bundle.schedule.totalWeeks,
+                        bundle.schedule.weekStartDay
+                    )
                     "第${w}周"
                 } else {
                     "简时课表"
                 }
+                val palette = WidgetThemeHelper.resolve(context)
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_today_schedule)
+                    views.setInt(R.id.iv_widget_bg, "setColorFilter", palette.bgTintColor)
+                    views.setInt(R.id.iv_widget_bg, "setImageAlpha", palette.bgAlpha)
                     views.setTextViewText(R.id.tv_widget_date, dateTitle)
+                    views.setTextColor(R.id.tv_widget_date, palette.textPrimary)
                     views.setTextViewText(R.id.tv_widget_week, weekLabel)
+                    views.setTextColor(R.id.tv_widget_week, palette.badgeText)
                     val countSummary = buildList {
                         add(if (feed.courses.isEmpty()) "无课" else "共${feed.courses.size}节")
                         if (feed.todos.isNotEmpty()) add("${feed.todos.size}待办")
                     }.joinToString(" · ")
                     views.setTextViewText(R.id.tv_widget_count, countSummary)
+                    views.setTextColor(R.id.tv_widget_count, palette.textMuted)
+                    views.setTextColor(R.id.btn_widget_refresh, palette.badgeText)
 
                     // 空态文案（今明两日均无课且无待办）
                     if (feed.courses.isEmpty() && feed.todos.isEmpty()) {
                         views.setTextViewText(R.id.tv_widget_empty_title, "今明两天均无课程与待办")
                         views.setTextViewText(R.id.tv_widget_empty_sub, "好好休息或自主学习吧")
                     }
+                    views.setTextColor(R.id.tv_widget_empty_title, palette.textPrimary)
+                    views.setTextColor(R.id.tv_widget_empty_sub, palette.textSecondary)
 
                     // 点击抬头、空态或列表项打开主应用（列表项通过 FillInIntent 区分今日课表 / 待办 Tab）
                     val openAppIntent = Intent(context, MainActivity::class.java).apply {

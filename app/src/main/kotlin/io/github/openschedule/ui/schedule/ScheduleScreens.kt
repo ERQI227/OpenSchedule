@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,31 +63,40 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.Course
+import io.github.openschedule.core.model.CourseOverride
+import io.github.openschedule.core.model.CourseOverrideType
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
+import io.github.openschedule.core.model.ResolvedCourseSession
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleConfig
 import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
 import io.github.openschedule.data.DisplaySettings
+import io.github.openschedule.data.WallpaperStorage
 import java.time.LocalDate
 
 /** 周课表主视图（支持周次切换、多课表切换、非本周显示、重叠课程抽屉、周末显隐、每周起始日与单课新增/编辑） */
@@ -101,9 +111,13 @@ fun WeekScheduleScreen(
     onSwitchSchedule: (Long) -> Unit,
     onSaveCourse: (Course) -> Unit,
     onDeleteCourse: (Long) -> Unit,
+    onSaveCourseOverride: (CourseOverride) -> Unit = {},
+    onDeleteCourseOverride: (Long) -> Unit = {},
     onExportLongImage: ((ScheduleBundle, Int, Boolean) -> Unit)? = null
 ) {
     var editingCourse by remember { mutableStateOf<Course?>(null) }
+    var quickActionTarget by remember { mutableStateOf<CourseQuickActionTarget?>(null) }
+    var modifyOnceTarget by remember { mutableStateOf<CourseQuickActionTarget?>(null) }
     var overlappingSheetItems by remember { mutableStateOf<List<OverlappingCourseItem>?>(null) }
     var addDefaultColorHex by remember { mutableStateOf<String?>(null) }
     var showScheduleMenu by remember { mutableStateOf(false) }
@@ -167,19 +181,57 @@ fun WeekScheduleScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 极简可折叠顶栏：向下滚动课表时平滑收起，最大化课表显示面积
-        AnimatedVisibility(
-            visible = showTopHeader,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
+    val isDarkRoot = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val wallpaperBitmap by produceState<ImageBitmap?>(initialValue = null, displaySettings.wallpaperPath) {
+        value = withContext(Dispatchers.IO) {
+            WallpaperStorage.loadBitmap(displaySettings.wallpaperPath)?.asImageBitmap()
+        }
+    }
+    val hasWallpaper = wallpaperBitmap != null
+    val chromeBgColor = if (hasWallpaper) {
+        MaterialTheme.colorScheme.surface.copy(alpha = if (isDarkRoot) 0.74f else 0.80f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardOpacity = displaySettings.cardOpacity.coerceIn(0.55f, 1f)
+    val showGlassBorder = hasWallpaper || cardOpacity < 0.98f
+    val glassBorderColor = Color.White.copy(alpha = if (isDarkRoot) 0.16f else 0.55f)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        wallpaperBitmap?.let { bmp ->
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // 柔和遮罩：浅色模式叠白雾、深色模式叠暗幕，保证课表文字在任意壁纸上清晰可读
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .fillMaxSize()
+                    .background(
+                        if (isDarkRoot) {
+                            Color.Black.copy(alpha = displaySettings.wallpaperDimAlpha.coerceIn(0f, 0.75f))
+                        } else {
+                            Color.White.copy(alpha = displaySettings.wallpaperDimAlpha.coerceIn(0f, 0.75f))
+                        }
+                    )
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 极简可折叠顶栏：向下滚动课表时平滑收起，最大化课表显示面积
+            AnimatedVisibility(
+                visible = showTopHeader,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(chromeBgColor)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
                 // 左侧：多课表快速切换轻量图标
                 Box(modifier = Modifier.align(Alignment.CenterStart)) {
                     IconButton(onClick = { showScheduleMenu = true }) {
@@ -317,13 +369,6 @@ fun WeekScheduleScreen(
                         dayOfWeek = bundle.schedule.weekStartDay
                     ) ?: baseStartDate.plusWeeks((pageWeek - 1).toLong())
                 }
-                val activeEntries = remember(bundle, pageWeek) {
-                    bundle.courses.flatMap { course ->
-                        course.sessions
-                            .filter { it.isActiveInWeek(pageWeek) }
-                            .map { session -> course to session }
-                    }
-                }
                 val futureNonCurrentWeekEntries = remember(bundle, pageWeek) {
                     // 未来仍需上课的非本周课程（存在大于当前展示周的周次）；已全部上完的课程自动隐藏
                     bundle.courses.flatMap { course ->
@@ -340,11 +385,11 @@ fun WeekScheduleScreen(
                 }
 
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 星期表头（联动周末显隐与每周起始日，显示该页周对应日期）
+                    // 星期表头（联动周末显隐、每周起始日与自定义壁纸磨砂底色）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface)
+                            .background(chromeBgColor)
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -360,8 +405,8 @@ fun WeekScheduleScreen(
                             )
                         }
                         visibleDays.forEach { day ->
-                            val offsetDays = if (bundle.schedule.weekStartDay == 7 && day == 7) -1L else (day - 1).toLong()
-                            val date = weekStartDate.plusDays(offsetDays)
+                            val date = ScheduleDateResolver.dateForWeekAndDay(bundle.schedule, pageWeek, day)
+                                ?: weekStartDate.plusDays((day - 1).toLong())
                             val dateLabel = "${date.monthValue.toString().padStart(2, '0')}-${date.dayOfMonth.toString().padStart(2, '0')}"
                             val isToday = date == LocalDate.now()
                             val resolvedDay = ScheduleDateResolver.resolveDay(bundle, date)
@@ -419,8 +464,12 @@ fun WeekScheduleScreen(
                             .verticalScroll(pageScrollState)
                     ) {
                         Row(modifier = Modifier.fillMaxWidth()) {
-                            // 左侧节次与作息时间列
-                            Column(modifier = Modifier.width(40.dp)) {
+                            // 左侧节次与作息时间列（有壁纸时自动启用半透明磨砂底色）
+                            Column(
+                                modifier = Modifier
+                                    .width(40.dp)
+                                    .background(if (hasWallpaper) chromeBgColor.copy(alpha = 0.62f) else Color.Transparent)
+                            ) {
                                 for (node in 1..maxNodes) {
                                     val slot = bundle.timeSlots.firstOrNull { it.node == node }
                                     Column(
@@ -451,25 +500,14 @@ fun WeekScheduleScreen(
                                 }
                             }
 
-                            // 星期课程列（自动联动放假停课与调休补课规则）
+                            // 星期课程列（自动联动放假停课、整日调休补课与单节临时微调）
                             visibleDays.forEach { day ->
-                                val offsetDays = if (bundle.schedule.weekStartDay == 7 && day == 7) -1L else (day - 1).toLong()
-                                val columnDate = weekStartDate.plusDays(offsetDays)
+                                val columnDate = ScheduleDateResolver.dateForWeekAndDay(bundle.schedule, pageWeek, day)
+                                    ?: weekStartDate.plusDays((day - 1).toLong())
                                 val resolvedDay = ScheduleDateResolver.resolveDay(bundle, columnDate)
-                                val dayActiveItems = when {
-                                    resolvedDay.isHoliday -> emptyList()
-                                    resolvedDay.adjustment?.type == AdjustmentType.SWAP_DAY -> {
-                                        bundle.courses.flatMap { course ->
-                                            course.sessions
-                                                .filter { s ->
-                                                    s.dayOfWeek == resolvedDay.effectiveDayOfWeek &&
-                                                        s.isActiveInWeek(resolvedDay.effectiveWeek)
-                                                }
-                                                .map { session -> course to session }
-                                        }
-                                    }
-                                    else -> activeEntries.filter { it.second.dayOfWeek == day }
-                                }
+                                val dayResolvedItems: List<ResolvedCourseSession> =
+                                    ScheduleDateResolver.activeSessionsForDate(bundle, columnDate, respectCurrentWeek = true)
+                                val dayActiveItems = dayResolvedItems.map { it.course to it.session }
                                 val dayInactiveItems = if (resolvedDay.adjustment != null) {
                                     emptyList()
                                 } else {
@@ -572,20 +610,20 @@ fun WeekScheduleScreen(
                                     }
 
                                     val visibleActiveItems = run {
-                                        val sorted = dayActiveItems.sortedWith(
-                                            compareBy<Pair<Course, CourseSession>>(
-                                                { (_, s) ->
-                                                    val r = visualRange(s)
+                                        val sorted = dayResolvedItems.sortedWith(
+                                            compareBy<ResolvedCourseSession>(
+                                                { s ->
+                                                    val r = visualRange(s.session)
                                                     -(r.last - r.first)
                                                 },
-                                                { (c, _) -> c.name }
+                                                { it.course.name }
                                             )
                                         )
-                                        val picked = mutableListOf<Pair<Course, CourseSession>>()
+                                        val picked = mutableListOf<ResolvedCourseSession>()
                                         for (entry in sorted) {
-                                            val r = visualRange(entry.second)
-                                            val overlapsPicked = picked.any { (_, other) ->
-                                                val or = visualRange(other)
+                                            val r = visualRange(entry.session)
+                                            val overlapsPicked = picked.any { other ->
+                                                val or = visualRange(other.session)
                                                 or.first <= r.last && or.last >= r.first
                                             }
                                             if (!overlapsPicked) {
@@ -615,7 +653,12 @@ fun WeekScheduleScreen(
                                                 .fillMaxWidth()
                                                 .height(nodeHeight * span - 4.dp)
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(opaqueSoftBg)
+                                                .background(opaqueSoftBg.copy(alpha = (cardOpacity * 0.90f).coerceIn(0.45f, 1f)))
+                                                .then(
+                                                    if (showGlassBorder) {
+                                                        Modifier.border(0.7.dp, glassBorderColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                                    } else Modifier
+                                                )
                                                 .clickable {
                                                     if (overlapping.size > 1) {
                                                         overlappingSheetItems = overlapping
@@ -679,8 +722,10 @@ fun WeekScheduleScreen(
                                         }
                                     }
 
-                                    // 再绘制本周课程卡片（柔和马卡龙本色全不透明，压在顶层）
-                                    visibleActiveItems.forEach { (course, session) ->
+                                    // 再绘制本周课程卡片（柔和马卡龙本色，支持单节「临调 / 加课」微调角标与快捷菜单）
+                                    visibleActiveItems.forEach { resolvedEntry ->
+                                        val course = resolvedEntry.course
+                                        val session = resolvedEntry.session
                                         val range = visualRange(session)
                                         val startN = range.first
                                         val endN = range.last
@@ -691,32 +736,37 @@ fun WeekScheduleScreen(
                                         val resolvedHex = resolvedColorByCourseId[course.id] ?: course.colorHex
                                         val rawColor = parseColorSafe(resolvedHex)
                                         val cardBgColor = if (isDark) darkenForDarkMode(rawColor) else rawColor
-                                        val teacher = session.teacherOverride.ifBlank { course.teacher }
+                                        val teacher = resolvedEntry.teacher
 
                                         val isMultiPeriod = span >= 3
-                                        val startClock = if (session.isCustomTime) {
-                                            session.customStartTime
-                                        } else {
-                                            bundle.timeSlots.firstOrNull { it.node == startN }?.startTime
-                                        }
-                                        val endClock = if (session.isCustomTime) {
-                                            session.customEndTime
-                                        } else {
-                                            bundle.timeSlots.firstOrNull { it.node == endN }?.endTime
-                                        }
+                                        val startClock = resolvedEntry.startTimeStr
+                                        val endClock = resolvedEntry.endTimeStr
 
+                                        val cardShape = RoundedCornerShape(if (isMultiPeriod) 10.dp else 8.dp)
                                         Box(
                                             modifier = Modifier
                                                 .padding(top = nodeHeight * (startN - 1) + 2.dp, start = 2.dp, end = 2.dp)
                                                 .fillMaxWidth()
                                                 .height(nodeHeight * span - 4.dp)
-                                                .clip(RoundedCornerShape(if (isMultiPeriod) 10.dp else 8.dp))
-                                                .background(cardBgColor)
+                                                .clip(cardShape)
+                                                .background(cardBgColor.copy(alpha = cardOpacity))
+                                                .then(
+                                                    if (showGlassBorder) {
+                                                        Modifier.border(0.8.dp, glassBorderColor, cardShape)
+                                                    } else Modifier
+                                                )
                                                 .clickable {
                                                     if (hasConflict) {
                                                         overlappingSheetItems = overlapping
                                                     } else {
-                                                        editingCourse = course.copy(colorHex = resolvedHex)
+                                                        quickActionTarget = CourseQuickActionTarget(
+                                                            date = columnDate,
+                                                            course = course,
+                                                            session = session,
+                                                            resolvedColorHex = resolvedHex,
+                                                            overrideBadge = resolvedEntry.overrideBadge,
+                                                            overrideId = resolvedEntry.overrideId
+                                                        )
                                                     }
                                                 }
                                                 .padding(
@@ -731,7 +781,23 @@ fun WeekScheduleScreen(
                                                 Column(
                                                     verticalArrangement = Arrangement.spacedBy(if (isMultiPeriod) 3.dp else 1.5.dp)
                                                 ) {
-                                                    if (session.isCustomTime) {
+                                                    if (resolvedEntry.overrideBadge != null) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(primaryTextBase.copy(alpha = 0.16f))
+                                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = resolvedEntry.overrideBadge!!,
+                                                                color = primaryTextBase.copy(alpha = 0.92f),
+                                                                fontSize = 8.sp,
+                                                                lineHeight = 9.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                    } else if (session.isCustomTime) {
                                                         Box(
                                                             modifier = Modifier
                                                                 .clip(RoundedCornerShape(4.dp))
@@ -797,7 +863,7 @@ fun WeekScheduleScreen(
                                                 }
 
                                                 // 多课连堂卡片底部补充起止时段与节数提示，消除大段留白失衡感
-                                                if (isMultiPeriod && startClock != null && endClock != null) {
+                                                if (isMultiPeriod && startClock.isNotBlank() && endClock.isNotBlank()) {
                                                     Column(
                                                         modifier = Modifier.padding(end = if (hasConflict) 16.dp else 0.dp)
                                                     ) {
@@ -836,6 +902,7 @@ fun WeekScheduleScreen(
                     }
                 }
             }
+        }
     }
 
     if (showWeekPickerDialog) {
@@ -899,6 +966,50 @@ fun WeekScheduleScreen(
             onSelectCourse = { selected ->
                 overlappingSheetItems = null
                 editingCourse = selected.course.copy(colorHex = selected.resolvedColorHex)
+            }
+        )
+    }
+
+    quickActionTarget?.let { target ->
+        CourseQuickActionDialog(
+            target = target,
+            onDismiss = { quickActionTarget = null },
+            onEditFullCourse = {
+                quickActionTarget = null
+                editingCourse = target.course.copy(colorHex = target.resolvedColorHex)
+            },
+            onModifyOnce = {
+                quickActionTarget = null
+                modifyOnceTarget = target
+            },
+            onCancelOnce = {
+                quickActionTarget = null
+                onSaveCourseOverride(
+                    CourseOverride(
+                        date = target.date.toString(),
+                        type = CourseOverrideType.CANCEL_ONCE,
+                        courseName = target.course.name.trim(),
+                        targetStartNode = target.session.startNode,
+                        targetEndNode = target.session.endNode,
+                        note = "单次停课"
+                    )
+                )
+            },
+            onRevertOverride = { ovId ->
+                quickActionTarget = null
+                onDeleteCourseOverride(ovId)
+            }
+        )
+    }
+
+    modifyOnceTarget?.let { target ->
+        SingleSessionOverrideDialog(
+            target = target,
+            maxNodes = bundle.schedule.maxNodesPerDay,
+            onDismiss = { modifyOnceTarget = null },
+            onConfirm = { ov ->
+                modifyOnceTarget = null
+                onSaveCourseOverride(ov)
             }
         )
     }

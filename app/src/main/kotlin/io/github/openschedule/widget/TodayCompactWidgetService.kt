@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
-import androidx.core.content.ContextCompat
 import io.github.openschedule.MainActivity
 import io.github.openschedule.OpenScheduleApplication
 import io.github.openschedule.R
@@ -31,6 +30,8 @@ private val compactTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:
 
 internal fun buildCompactWidgetRowView(context: Context, row: CompactWidgetRow): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.widget_today_compact_item)
+    val palette = WidgetThemeHelper.resolve(context)
+    views.setInt(R.id.widget_compact_item_root, "setBackgroundResource", palette.itemBgRes)
     when (row) {
         is CompactWidgetRow.CourseRow -> {
             val item = row.item
@@ -54,16 +55,13 @@ internal fun buildCompactWidgetRowView(context: Context, row: CompactWidgetRow):
             }
             views.setTextViewText(R.id.tv_compact_meta, meta)
 
-            val primaryColor = ContextCompat.getColor(
-                context,
-                if (isFinished) R.color.widget_text_muted else R.color.widget_text_primary
-            )
+            val primaryColor = if (isFinished) palette.textMuted else palette.textPrimary
             val secondaryColor = when {
-                row.isTomorrowFirst -> ContextCompat.getColor(context, R.color.widget_status_next_text)
-                item.status == WidgetClassStatus.IN_PROGRESS -> ContextCompat.getColor(context, R.color.widget_status_active_text)
-                item.status == WidgetClassStatus.NEXT -> ContextCompat.getColor(context, R.color.widget_status_next_text)
-                item.status == WidgetClassStatus.FINISHED -> ContextCompat.getColor(context, R.color.widget_text_muted)
-                else -> ContextCompat.getColor(context, R.color.widget_text_secondary)
+                row.isTomorrowFirst -> palette.statusNextText
+                item.status == WidgetClassStatus.IN_PROGRESS -> palette.statusActiveText
+                item.status == WidgetClassStatus.NEXT -> palette.statusNextText
+                item.status == WidgetClassStatus.FINISHED -> palette.textMuted
+                else -> palette.textSecondary
             }
             views.setTextColor(R.id.tv_compact_course_name, primaryColor)
             views.setTextColor(R.id.tv_compact_meta, secondaryColor)
@@ -82,16 +80,10 @@ internal fun buildCompactWidgetRowView(context: Context, row: CompactWidgetRow):
                 if (todo.courseName.isNotBlank()) add(todo.courseName)
             }.joinToString(" · ")
             views.setTextViewText(R.id.tv_compact_meta, meta)
-            views.setTextColor(
-                R.id.tv_compact_course_name,
-                ContextCompat.getColor(context, R.color.widget_text_primary)
-            )
+            views.setTextColor(R.id.tv_compact_course_name, palette.textPrimary)
             views.setTextColor(
                 R.id.tv_compact_meta,
-                ContextCompat.getColor(
-                    context,
-                    if (todo.isOverdue) R.color.widget_status_active_text else R.color.widget_status_next_text
-                )
+                if (todo.isOverdue) palette.statusActiveText else palette.statusNextText
             )
             views.setOnClickFillInIntent(
                 R.id.widget_compact_item_root,

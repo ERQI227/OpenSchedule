@@ -112,6 +112,40 @@ data class ScheduleAdjustmentEntity(
     val note: String
 )
 
+@Entity(
+    tableName = "course_overrides",
+    foreignKeys = [
+        ForeignKey(
+            entity = ScheduleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["schedule_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["schedule_id"]),
+        Index(value = ["schedule_id", "date"])
+    ]
+)
+data class CourseOverrideEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "schedule_id") val scheduleId: Long,
+    val date: String,
+    val type: String,
+    @ColumnInfo(name = "course_name") val courseName: String,
+    @ColumnInfo(name = "target_start_node") val targetStartNode: Int?,
+    @ColumnInfo(name = "target_end_node") val targetEndNode: Int?,
+    @ColumnInfo(name = "is_custom_time") val isCustomTime: Boolean,
+    @ColumnInfo(name = "new_start_node") val newStartNode: Int?,
+    @ColumnInfo(name = "new_end_node") val newEndNode: Int?,
+    @ColumnInfo(name = "custom_start_time") val customStartTime: String?,
+    @ColumnInfo(name = "custom_end_time") val customEndTime: String?,
+    @ColumnInfo(name = "new_location") val newLocation: String,
+    @ColumnInfo(name = "new_teacher") val newTeacher: String,
+    @ColumnInfo(name = "color_hex") val colorHex: String,
+    val note: String
+)
+
 data class CourseWithSessionsRelation(
     @Embedded val course: CourseEntity,
     @Relation(
@@ -138,7 +172,12 @@ data class ScheduleWithDetailsRelation(
         parentColumn = "id",
         entityColumn = "schedule_id"
     )
-    val adjustments: List<ScheduleAdjustmentEntity>
+    val adjustments: List<ScheduleAdjustmentEntity>,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "schedule_id"
+    )
+    val courseOverrides: List<CourseOverrideEntity>
 )
 
 @Entity(

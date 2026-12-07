@@ -19,7 +19,7 @@ data class ResolvedScheduleDay(
     val isOutOfTerm: Boolean = false
 )
 
-/** 解析后的单条当日生效课程（已结合调休、节次时间与自定义时间） */
+/** 解析后的单条当日生效课程（已结合调休、单节微调、节次时间与自定义时间） */
 data class ResolvedCourseSession(
     val course: Course,
     val session: CourseSession,
@@ -28,7 +28,11 @@ data class ResolvedCourseSession(
     val startTime: LocalTime,
     val endTime: LocalTime,
     val teacher: String,
-    val location: String
+    val location: String,
+    /** 单节微调角标（如「临调」「加课」），普通课程为 null */
+    val overrideBadge: String? = null,
+    /** 命中的单节微调记录 ID（用于一键撤销微调或删除临时加课） */
+    val overrideId: Long? = null
 )
 
 /**
@@ -147,49 +151,167 @@ object ScheduleDateResolver {
         }
     }
 
-    /** 获取指定自然日实际生效的全部课程（已应用放假停课与调休补课，按上课时间升序排列） */
+    /** 获取指定自然日实际生效的全部课程（已应用放假停课、整天调休与单节临时微调，按上课时间升序排列） */
     fun activeSessionsForDate(
         bundle: ScheduleBundle,
         date: LocalDate,
         respectCurrentWeek: Boolean = true
     ): List<ResolvedCourseSession> {
         val resolved = resolveDay(bundle, date)
-        if (resolved.isHoliday) return emptyList()
-        if (respectCurrentWeek && resolved.isOutOfTerm) return emptyList()
-
+        val dateStr = date.toString()
+        val dayOverrides = bundle.courseOverrides.filter { it.date.trim() == dateStr }
         val slotByNode = bundle.timeSlots.associateBy { it.node }
+
+        fun resolveTimeBounds(
+            isCustomTime: Boolean,
+            startNode: Int?,
+            endNode: Int?,
+            customStartTime: String?,
+            customEndTime: String?
+        ): Triple<String, String, Pair<LocalTime, LocalTime>> {
+            val startStr = if (isCustomTime) {
+                customStartTime?.takeIf { it.isNotBlank() } ?: "08:00"
+            } else {
+                slotByNode[startNode ?: 1]?.startTime ?: "08:00"
+            }
+            val endStr = if (isCustomTime) {
+                customEndTime?.takeIf { it.isNotBlank() } ?: "09:40"
+            } else {
+                slotByNode[endNode ?: (startNode ?: 1)]?.endTime ?: startStr
+            }
+            val startTime = runCatching { LocalTime.parse(startStr) }.getOrDefault(LocalTime.of(8, 0))
+            val endTime = runCatching { LocalTime.parse(endStr) }.getOrDefault(startTime.plusMinutes(45))
+            return Triple(startStr, endStr, startTime to endTime)
+        }
+
         val result = mutableListOf<ResolvedCourseSession>()
-        for (course in bundle.courses) {
-            for (session in course.sessions) {
-                if (session.dayOfWeek != resolved.effectiveDayOfWeek) continue
-                if (respectCurrentWeek && !session.isActiveInWeek(resolved.effectiveWeek)) continue
 
-                val startStr = if (session.isCustomTime) {
-                    session.customStartTime ?: "08:00"
-                } else {
-                    slotByNode[session.startNode ?: 1]?.startTime ?: "08:00"
-                }
-                val endStr = if (session.isCustomTime) {
-                    session.customEndTime ?: "09:40"
-                } else {
-                    slotByNode[session.endNode ?: (session.startNode ?: 1)]?.endTime ?: startStr
-                }
-                val startTime = runCatching { LocalTime.parse(startStr) }.getOrDefault(LocalTime.of(8, 0))
-                val endTime = runCatching { LocalTime.parse(endStr) }.getOrDefault(startTime.plusMinutes(45))
+        // 1. 常规课表与整日调休课程（放假或超出学期范围时跳过常规课）
+        val skipRegular = resolved.isHoliday || (respectCurrentWeek && resolved.isOutOfTerm)
+        if (!skipRegular) {
+            val cancels = dayOverrides.filter { it.type == CourseOverrideType.CANCEL_ONCE }
+            val modifies = dayOverrides.filter { it.type == CourseOverrideType.MODIFY_ONCE }
 
-                result += ResolvedCourseSession(
-                    course = course,
-                    session = session,
-                    startTimeStr = startStr,
-                    endTimeStr = endStr,
-                    startTime = startTime,
-                    endTime = endTime,
-                    teacher = session.teacherOverride.ifBlank { course.teacher }.trim(),
-                    location = session.location.trim()
-                )
+            for (course in bundle.courses) {
+                for (session in course.sessions) {
+                    if (session.dayOfWeek != resolved.effectiveDayOfWeek) continue
+                    if (respectCurrentWeek && !session.isActiveInWeek(resolved.effectiveWeek)) continue
+
+                    // 1a. 单次停课命中则直接跳过
+                    val isCancelled = cancels.any { ov -> matchesOverrideTarget(ov, course, session) }
+                    if (isCancelled) continue
+
+                    // 1b. 单次微调（换教室/改节次/改教师）
+                    val mod = modifies.lastOrNull { ov -> matchesOverrideTarget(ov, course, session) }
+                    val effectiveSession = if (mod != null) {
+                        val changedTime = mod.isCustomTime || mod.newStartNode != null || mod.newEndNode != null
+                        if (changedTime) {
+                            session.copy(
+                                isCustomTime = mod.isCustomTime,
+                                startNode = if (mod.isCustomTime) null else (mod.newStartNode ?: session.startNode),
+                                endNode = if (mod.isCustomTime) null else (mod.newEndNode ?: mod.newStartNode ?: session.endNode),
+                                customStartTime = if (mod.isCustomTime) mod.customStartTime else null,
+                                customEndTime = if (mod.isCustomTime) mod.customEndTime else null,
+                                location = mod.newLocation.ifBlank { session.location },
+                                teacherOverride = mod.newTeacher.ifBlank { session.teacherOverride }
+                            )
+                        } else {
+                            session.copy(
+                                location = mod.newLocation.ifBlank { session.location },
+                                teacherOverride = mod.newTeacher.ifBlank { session.teacherOverride }
+                            )
+                        }
+                    } else {
+                        session
+                    }
+
+                    val (startStr, endStr, timePair) = resolveTimeBounds(
+                        isCustomTime = effectiveSession.isCustomTime,
+                        startNode = effectiveSession.startNode,
+                        endNode = effectiveSession.endNode,
+                        customStartTime = effectiveSession.customStartTime,
+                        customEndTime = effectiveSession.customEndTime
+                    )
+
+                    result += ResolvedCourseSession(
+                        course = course,
+                        session = effectiveSession,
+                        startTimeStr = startStr,
+                        endTimeStr = endStr,
+                        startTime = timePair.first,
+                        endTime = timePair.second,
+                        teacher = effectiveSession.teacherOverride.ifBlank { course.teacher }.trim(),
+                        location = effectiveSession.location.trim(),
+                        overrideBadge = if (mod != null) "临调" else null,
+                        overrideId = mod?.id
+                    )
+                }
             }
         }
+
+        // 2. 单次临时加课（EXTRA_ONCE：用户显式指定在该日期补课，即便原本无课或假期也生效）
+        val extras = dayOverrides.filter { it.type == CourseOverrideType.EXTRA_ONCE }
+        for (extra in extras) {
+            val cleanName = extra.courseName.trim()
+            if (cleanName.isBlank()) continue
+            val matchedCourse = bundle.courses.firstOrNull { it.name.trim().equals(cleanName, ignoreCase = true) }
+            val resolvedColor = extra.colorHex.takeIf { CoursePalette.isValidHexColor(it) }
+                ?: matchedCourse?.colorHex?.takeIf { CoursePalette.isValidHexColor(it) }
+                ?: CoursePalette.pickForName(cleanName)
+            val weekForDate = resolved.effectiveWeek.coerceAtLeast(1)
+            val syntheticSession = CourseSession(
+                id = -extra.id.coerceAtLeast(1L),
+                dayOfWeek = date.dayOfWeek.value,
+                isCustomTime = extra.isCustomTime,
+                startNode = if (extra.isCustomTime) null else (extra.newStartNode ?: 1),
+                endNode = if (extra.isCustomTime) null else (extra.newEndNode ?: extra.newStartNode ?: 2),
+                customStartTime = if (extra.isCustomTime) extra.customStartTime else null,
+                customEndTime = if (extra.isCustomTime) extra.customEndTime else null,
+                weeks = listOf(weekForDate),
+                location = extra.newLocation.trim(),
+                teacherOverride = extra.newTeacher.trim()
+            )
+            val syntheticCourse = matchedCourse ?: Course(
+                id = -extra.id.coerceAtLeast(1L),
+                name = cleanName,
+                teacher = extra.newTeacher.trim(),
+                colorHex = resolvedColor,
+                note = extra.note.trim(),
+                sessions = listOf(syntheticSession)
+            )
+            val (startStr, endStr, timePair) = resolveTimeBounds(
+                isCustomTime = syntheticSession.isCustomTime,
+                startNode = syntheticSession.startNode,
+                endNode = syntheticSession.endNode,
+                customStartTime = syntheticSession.customStartTime,
+                customEndTime = syntheticSession.customEndTime
+            )
+            result += ResolvedCourseSession(
+                course = syntheticCourse,
+                session = syntheticSession,
+                startTimeStr = startStr,
+                endTimeStr = endStr,
+                startTime = timePair.first,
+                endTime = timePair.second,
+                teacher = extra.newTeacher.ifBlank { matchedCourse?.teacher.orEmpty() }.trim(),
+                location = extra.newLocation.trim(),
+                overrideBadge = "加课",
+                overrideId = extra.id
+            )
+        }
+
         return result.sortedWith(compareBy<ResolvedCourseSession> { it.startTime }.thenBy { it.course.name })
+    }
+
+    private fun matchesOverrideTarget(
+        ov: CourseOverride,
+        course: Course,
+        session: CourseSession
+    ): Boolean {
+        if (!course.name.trim().equals(ov.courseName.trim(), ignoreCase = true)) return false
+        if (ov.targetStartNode != null && session.startNode != ov.targetStartNode) return false
+        if (ov.targetEndNode != null && session.endNode != ov.targetEndNode) return false
+        return true
     }
 
     /**

@@ -274,4 +274,53 @@ class AppDatabaseMigrationTest {
             assertDatabaseMatchesSchema(conn, targetVersion = 3)
         }
     }
+
+    @Test
+    fun `migration 3 to 4 creates course_overrides table with cascade FK and preserves existing data`() {
+        openMemorySqlite().use { conn ->
+            applySchemaFromJson(conn, version = 3)
+            conn.createStatement().use { stmt ->
+                stmt.execute(
+                    """
+                    INSERT INTO schedules (id, name, start_date, total_weeks, week_start_day, max_nodes_per_day, is_current, ui_config_json)
+                    VALUES (1, '2026秋季课表', '2026-08-31', 20, 1, 12, 1, NULL)
+                    """.trimIndent()
+                )
+            }
+
+            AppDatabase.MIGRATION_3_4.migrate(wrapAsSupportDb(conn))
+            assertDatabaseMatchesSchema(conn, targetVersion = 4)
+
+            // 验证可正常写入单节临时微调，且删除课表时级联清空
+            conn.createStatement().use { stmt ->
+                stmt.execute(
+                    """
+                    INSERT INTO course_overrides (schedule_id, date, type, course_name, target_start_node, target_end_node, is_custom_time, new_start_node, new_end_node, custom_start_time, custom_end_time, new_location, new_teacher, color_hex, note)
+                    VALUES (1, '2026-12-10', 'MODIFY_ONCE', '高等数学A', 1, 2, 0, 3, 4, NULL, NULL, '教二楼305', '张教授', '', '临时换教室')
+                    """.trimIndent()
+                )
+                stmt.executeQuery("SELECT new_location FROM course_overrides WHERE schedule_id = 1").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("教二楼305", rs.getString(1))
+                }
+                stmt.execute("DELETE FROM schedules WHERE id = 1")
+                stmt.executeQuery("SELECT COUNT(*) FROM course_overrides").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(0, rs.getInt(1))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `full migration path 1 to 4 matches version 4 schema exactly`() {
+        openMemorySqlite().use { conn ->
+            applySchemaFromJson(conn, version = 1)
+            val supportDb = wrapAsSupportDb(conn)
+            AppDatabase.MIGRATION_1_2.migrate(supportDb)
+            AppDatabase.MIGRATION_2_3.migrate(supportDb)
+            AppDatabase.MIGRATION_3_4.migrate(supportDb)
+            assertDatabaseMatchesSchema(conn, targetVersion = 4)
+        }
+    }
 }

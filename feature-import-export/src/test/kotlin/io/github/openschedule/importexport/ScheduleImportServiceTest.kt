@@ -274,13 +274,25 @@ class ScheduleImportServiceTest {
                     title = "观影通知原文",
                     sourceText = "今晚19:30在8703教室观看影片"
                 )
+            ),
+            courseOverrides = listOf(
+                io.github.openschedule.core.model.CourseOverride(
+                    date = "2026-10-12",
+                    type = io.github.openschedule.core.model.CourseOverrideType.MODIFY_ONCE,
+                    courseName = "高等数学",
+                    targetStartNode = 1,
+                    targetEndNode = 2,
+                    newLocation = "教二楼305",
+                    note = "临时换教室"
+                )
             )
         )
 
         val encoded = NativeJsonCodec.encode(original)
-        assertTrue(encoded.contains("\"schemaVersion\": \"1.1\""))
+        assertTrue(encoded.contains("\"schemaVersion\": \"1.2\""))
         assertTrue(encoded.contains("国庆调休补周一"))
         assertTrue(encoded.contains("提交第三章习题"))
+        assertTrue(encoded.contains("教二楼305"))
 
         val parsed = ScheduleImportService.parseAndValidate(encoded, fallback)
         assertTrue(parsed is ImportPreviewResult.ScheduleReady)
@@ -294,5 +306,7 @@ class ScheduleImportServiceTest {
         assertEquals("提交第三章习题", restored.campusItems[0].title)
         assertEquals(60, restored.campusItems[0].remindBeforeMinutes)
         assertEquals(io.github.openschedule.core.model.CampusItemCategory.NOTICE, restored.campusItems[1].category)
+        assertEquals(1, restored.courseOverrides.size)
+        assertEquals("教二楼305", restored.courseOverrides[0].newLocation)
     }
 }

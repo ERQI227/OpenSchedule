@@ -61,10 +61,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.openschedule.core.model.AdjustmentType
+import io.github.openschedule.core.model.CourseOverride
+import io.github.openschedule.core.model.CourseOverrideType
 import io.github.openschedule.core.model.ScheduleAdjustment
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.core.model.ScheduleDateResolver
 import io.github.openschedule.core.model.WeekUtils
+import io.github.openschedule.ui.schedule.ExtraClassOverrideDialog
 import java.time.LocalDate
 
 /** 节假日放假停课 / 调休补课管理二级页（一次配置，全链路联动周课表、今日课表、小组件、提醒与 .ics） */
@@ -74,16 +77,20 @@ internal fun AdjustmentSettingsScreen(
     bundle: ScheduleBundle?,
     onBack: () -> Unit,
     onSaveAdjustment: (ScheduleAdjustment) -> Unit,
-    onDeleteAdjustment: (Long) -> Unit
+    onDeleteAdjustment: (Long) -> Unit,
+    onSaveCourseOverride: (CourseOverride) -> Unit = {},
+    onDeleteCourseOverride: (Long) -> Unit = {}
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var showExtraClassDialog by remember { mutableStateOf(false) }
     val adjustments = bundle?.adjustments.orEmpty()
+    val courseOverrides = bundle?.courseOverrides.orEmpty()
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("节假日与调休") },
+                title = { Text("调休与单节临时微调") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -235,6 +242,131 @@ internal fun AdjustmentSettingsScreen(
                 }
             }
 
+            // 单节临时微调区（仅当日换教室/改节次、单次停课、临时加课）
+            item(key = "overrides_header") {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "单节临时调课 / 停课 / 加课（${courseOverrides.size}）",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "也可在周课表/今日课表点击任意课程快速操作",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { showExtraClassDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("临时加课")
+                    }
+                }
+            }
+
+            if (courseOverrides.isEmpty()) {
+                item(key = "overrides_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "暂无单节临时微调记录。点击右上角「临时加课」或在课表点击单节课即可设置。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                items(courseOverrides, key = { "ov_${it.id}" }) { ov ->
+                    val (badgeText, badgeBg, badgeFg) = when (ov.type) {
+                        CourseOverrideType.CANCEL_ONCE -> Triple(
+                            "停课",
+                            if (isDark) Color(0xFF450A0A) else Color(0xFFFEE2E2),
+                            if (isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+                        )
+                        CourseOverrideType.MODIFY_ONCE -> Triple(
+                            "临调",
+                            if (isDark) Color(0xFF172554) else Color(0xFFDBEAFE),
+                            if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+                        )
+                        CourseOverrideType.EXTRA_ONCE -> Triple(
+                            "加课",
+                            if (isDark) Color(0xFF064E3B) else Color(0xFFD1FAE5),
+                            if (isDark) Color(0xFF6EE7B7) else Color(0xFF047857)
+                        )
+                    }
+                    val detailText = buildString {
+                        append(ov.date)
+                        val nodeDesc = when {
+                            ov.newStartNode != null -> " · 第${ov.newStartNode}-${ov.newEndNode ?: ov.newStartNode}节"
+                            ov.targetStartNode != null -> " · 第${ov.targetStartNode}-${ov.targetEndNode ?: ov.targetStartNode}节"
+                            else -> ""
+                        }
+                        append(nodeDesc)
+                        if (ov.newLocation.isNotBlank()) append(" · ${ov.newLocation}")
+                        if (ov.note.isNotBlank()) append(" · ${ov.note}")
+                    }
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(badgeBg)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeFg
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ov.courseName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = detailText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDeleteCourseOverride(ov.id) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "撤销微调",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "bottom_spacer") {
                 Spacer(modifier = Modifier.height(72.dp))
             }
@@ -247,6 +379,18 @@ internal fun AdjustmentSettingsScreen(
             onConfirm = { adj ->
                 onSaveAdjustment(adj)
                 showAddDialog = false
+            }
+        )
+    }
+
+    if (showExtraClassDialog) {
+        ExtraClassOverrideDialog(
+            knownCourses = bundle?.courses.orEmpty(),
+            maxNodes = bundle?.schedule?.maxNodesPerDay ?: 12,
+            onDismiss = { showExtraClassDialog = false },
+            onConfirm = { ov ->
+                onSaveCourseOverride(ov)
+                showExtraClassDialog = false
             }
         )
     }

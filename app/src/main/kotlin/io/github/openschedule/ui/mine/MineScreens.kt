@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.openschedule.core.model.Course
+import io.github.openschedule.core.model.CourseOverride
 import io.github.openschedule.core.model.ImportStrategy
 import io.github.openschedule.core.model.ScheduleAdjustment
 import io.github.openschedule.core.model.ScheduleBundle
@@ -51,6 +52,7 @@ import io.github.openschedule.data.DisplaySettings
 import io.github.openschedule.data.ReminderSettings
 import io.github.openschedule.data.StartPage
 import io.github.openschedule.data.ThemeMode
+import io.github.openschedule.data.WidgetAppearanceSettings
 import io.github.openschedule.importexport.IcsExporter
 import io.github.openschedule.importexport.ImportPreviewResult
 import io.github.openschedule.ocr.provider.ParsedSessionDraft
@@ -63,6 +65,7 @@ import java.time.LocalDate
 /** 「我的」Tab 内二级页面路由 */
 enum class MineSubPage {
     HOME,
+    APPEARANCE,
     TIME_SLOTS,
     IMPORT_EXPORT,
     REMINDER,
@@ -91,7 +94,9 @@ fun MineTabRoot(
     allSchedules: List<ScheduleConfig>,
     selectedWeek: Int,
     displaySettings: DisplaySettings,
+    widgetAppearance: WidgetAppearanceSettings = WidgetAppearanceSettings(),
     reminderSettings: ReminderSettings,
+    isAutoMuteActive: Boolean = false,
     upcomingReminders: List<PlannedReminderPreview>,
     themeMode: ThemeMode,
     startPage: StartPage,
@@ -102,6 +107,10 @@ fun MineTabRoot(
     ocrState: OcrUiState,
     onSetShowNonCurrentWeek: (Boolean) -> Unit,
     onSetShowWeekend: (Boolean) -> Unit,
+    onSetWallpaperPath: (String?) -> Unit = {},
+    onSetWallpaperDimAlpha: (Float) -> Unit = {},
+    onSetCardOpacity: (Float) -> Unit = {},
+    onUpdateWidgetAppearance: (WidgetAppearanceSettings) -> Unit = {},
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectStartPage: (StartPage) -> Unit,
     onCheckUpdate: () -> Unit,
@@ -115,8 +124,11 @@ fun MineTabRoot(
     onUpdateReminderSettings: (ReminderSettings) -> Unit,
     onRefreshReminders: () -> Unit,
     onSendTestReminder: () -> Unit,
+    onRestoreRingerNow: () -> Unit = {},
     onSaveAdjustment: (ScheduleAdjustment) -> Unit,
     onDeleteAdjustment: (Long) -> Unit,
+    onSaveCourseOverride: (CourseOverride) -> Unit = {},
+    onDeleteCourseOverride: (Long) -> Unit = {},
     onSwitchSchedule: (Long) -> Unit,
     onCreateSchedule: (String, String, Int, Int) -> Unit,
     onRenameSchedule: (ScheduleConfig, String) -> Unit,
@@ -156,9 +168,11 @@ fun MineTabRoot(
             allSchedulesCount = allSchedules.size,
             selectedWeek = selectedWeek,
             displaySettings = displaySettings,
+            widgetAppearance = widgetAppearance,
             reminderSettings = reminderSettings,
             onSetShowNonCurrentWeek = onSetShowNonCurrentWeek,
             onSetShowWeekend = onSetShowWeekend,
+            onOpenAppearance = { onNavigateSubPage(MineSubPage.APPEARANCE) },
             onUpdateStartDate = onUpdateStartDate,
             onUpdateTotalWeeks = onUpdateTotalWeeks,
             onSetCurrentWeek = onSetCurrentWeek,
@@ -170,6 +184,17 @@ fun MineTabRoot(
             onOpenManageSchedules = { onNavigateSubPage(MineSubPage.MANAGE_SCHEDULES) },
             onOpenAllCourses = { onNavigateSubPage(MineSubPage.ALL_COURSES) },
             onOpenMore = { onNavigateSubPage(MineSubPage.MORE) }
+        )
+
+        MineSubPage.APPEARANCE -> AppearanceSettingsScreen(
+            displaySettings = displaySettings,
+            widgetAppearance = widgetAppearance,
+            onBack = { onNavigateSubPage(MineSubPage.HOME) },
+            onSetWallpaperPath = onSetWallpaperPath,
+            onSetWallpaperDimAlpha = onSetWallpaperDimAlpha,
+            onSetCardOpacity = onSetCardOpacity,
+            onUpdateWidgetAppearance = onUpdateWidgetAppearance,
+            onShowMessage = onShowMessage
         )
 
         MineSubPage.TIME_SLOTS -> TimeSlotsSettingsScreen(
@@ -212,10 +237,12 @@ fun MineTabRoot(
         MineSubPage.REMINDER -> ReminderSettingsScreen(
             settings = reminderSettings,
             upcomingReminders = upcomingReminders,
+            isAutoMuteActive = isAutoMuteActive,
             onBack = { onNavigateSubPage(MineSubPage.HOME) },
             onUpdateSettings = onUpdateReminderSettings,
             onRefreshReminders = onRefreshReminders,
             onSendTestReminder = onSendTestReminder,
+            onRestoreRingerNow = onRestoreRingerNow,
             onShowMessage = onShowMessage
         )
 
@@ -223,7 +250,9 @@ fun MineTabRoot(
             bundle = bundle,
             onBack = { onNavigateSubPage(MineSubPage.HOME) },
             onSaveAdjustment = onSaveAdjustment,
-            onDeleteAdjustment = onDeleteAdjustment
+            onDeleteAdjustment = onDeleteAdjustment,
+            onSaveCourseOverride = onSaveCourseOverride,
+            onDeleteCourseOverride = onDeleteCourseOverride
         )
 
         MineSubPage.MANAGE_SCHEDULES -> ScheduleManagerScreen(
@@ -267,9 +296,11 @@ private fun MineHomeScreen(
     allSchedulesCount: Int,
     selectedWeek: Int,
     displaySettings: DisplaySettings,
+    widgetAppearance: WidgetAppearanceSettings,
     reminderSettings: ReminderSettings,
     onSetShowNonCurrentWeek: (Boolean) -> Unit,
     onSetShowWeekend: (Boolean) -> Unit,
+    onOpenAppearance: () -> Unit,
     onUpdateStartDate: (String) -> Unit,
     onUpdateTotalWeeks: (Int) -> Unit,
     onSetCurrentWeek: (Int) -> Unit,
@@ -284,7 +315,9 @@ private fun MineHomeScreen(
 ) {
     val schedule = bundle?.schedule
     val currentCalculatedWeek = remember(schedule) {
-        schedule?.let { WeekUtils.currentWeekIndex(it.startDate, totalWeeks = it.totalWeeks) } ?: selectedWeek
+        schedule?.let {
+            WeekUtils.currentWeekIndex(it.startDate, totalWeeks = it.totalWeeks, weekStartDay = it.weekStartDay)
+        } ?: selectedWeek
     }
     val timeSlotsSummary = remember(bundle?.timeSlots) {
         val slots = bundle?.timeSlots.orEmpty().sortedBy { it.node }
@@ -367,6 +400,16 @@ private fun MineHomeScreen(
                     checked = displaySettings.showWeekend,
                     onCheckedChange = onSetShowWeekend
                 )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                ClickableSettingRow(
+                    title = "壁纸与小组件外观",
+                    value = buildString {
+                        append(if (displaySettings.wallpaperPath != null) "已设壁纸" else "纯色底")
+                        append(" · ")
+                        append("小组件${widgetAppearance.bgOpacityPercent}%")
+                    },
+                    onClick = onOpenAppearance
+                )
             }
         }
 
@@ -418,26 +461,34 @@ private fun MineHomeScreen(
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 val reminderSummary = buildList {
-                    if (reminderSettings.enabled) add("课前 ${reminderSettings.minutesBefore} 分钟")
-                    if (reminderSettings.morningSummaryEnabled) add("早报 ${reminderSettings.morningSummaryTime}")
-                    if (reminderSettings.eveningPreviewEnabled) add("预告 ${reminderSettings.eveningPreviewTime}")
+                    if (reminderSettings.masterNotificationEnabled) {
+                        if (reminderSettings.enabled) add("课前 ${reminderSettings.minutesBefore} 分钟")
+                        if (reminderSettings.morningSummaryEnabled) add("早报 ${reminderSettings.morningSummaryTime}")
+                        if (reminderSettings.eveningPreviewEnabled) add("预告 ${reminderSettings.eveningPreviewTime}")
+                    }
+                    if (reminderSettings.autoMuteEnabled) add("自动${reminderSettings.autoMuteMode.label.substringBefore("（")}")
                 }.joinToString(" · ")
                 NavigationEntryRow(
                     icon = Icons.Default.Notifications,
-                    title = "课程提醒设置",
+                    title = "课程提醒与自动静音",
                     subtitle = when {
-                        !reminderSettings.masterNotificationEnabled -> "已关闭 · 按需开启闹钟通知"
                         reminderSummary.isNotEmpty() -> "已开启 · $reminderSummary"
+                        !reminderSettings.masterNotificationEnabled -> "已关闭 · 按需开启通知或上课自动静音"
                         else -> "已开启总开关 · 暂未启用课前/播报"
                     },
                     onClick = onOpenReminder
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 val adjustmentCount = bundle?.adjustments?.size ?: 0
+                val overrideCount = bundle?.courseOverrides?.size ?: 0
                 NavigationEntryRow(
                     icon = Icons.Default.EventBusy,
-                    title = "节假日与调休",
-                    subtitle = if (adjustmentCount > 0) "已配置 $adjustmentCount 条规则 · 全链路自动生效" else "放假停课 / 调休补课，联动课表、提醒与小组件",
+                    title = "调休与单节临时微调",
+                    subtitle = when {
+                        adjustmentCount + overrideCount > 0 ->
+                            "已配 $adjustmentCount 条调休 · $overrideCount 条单节微调"
+                        else -> "整日放假调休 / 单节换教室、停课与临时加课"
+                    },
                     onClick = onOpenAdjustments
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))

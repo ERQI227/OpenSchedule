@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import io.github.openschedule.core.database.entity.CourseEntity
+import io.github.openschedule.core.database.entity.CourseOverrideEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
 import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
 import io.github.openschedule.core.database.entity.ScheduleEntity
@@ -94,4 +95,16 @@ interface ScheduleDao {
 
     @Query("DELETE FROM schedule_adjustments WHERE schedule_id = :scheduleId")
     suspend fun deleteAdjustmentsBySchedule(scheduleId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCourseOverride(entity: CourseOverrideEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCourseOverrides(entities: List<CourseOverrideEntity>)
+
+    @Query("DELETE FROM course_overrides WHERE id = :overrideId")
+    suspend fun deleteCourseOverride(overrideId: Long)
+
+    @Query("DELETE FROM course_overrides WHERE schedule_id = :scheduleId")
+    suspend fun deleteCourseOverridesBySchedule(scheduleId: Long)
 }

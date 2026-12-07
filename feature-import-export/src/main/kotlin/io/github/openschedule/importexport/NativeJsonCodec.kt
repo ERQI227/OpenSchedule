@@ -4,6 +4,8 @@ import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.Course
+import io.github.openschedule.core.model.CourseOverride
+import io.github.openschedule.core.model.CourseOverrideType
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
 import io.github.openschedule.core.model.DefaultTimeSlots
@@ -18,7 +20,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.OffsetDateTime
 
-/** 本应用标准 JSON v1.1 文档结构（含课表、作息、调休与待办通知，向后兼容 v1.0） */
+/** 本应用标准 JSON v1.2 文档结构（含课表、作息、调休、单节临时微调与待办通知，向后兼容 v1.0 / v1.1） */
 @Serializable
 data class NativeScheduleDocument(
     val schemaVersion: String = CURRENT_SCHEMA_VERSION,
@@ -27,10 +29,11 @@ data class NativeScheduleDocument(
     val timeSlots: List<NativeTimeSlot> = emptyList(),
     val courses: List<NativeCourse> = emptyList(),
     val adjustments: List<NativeAdjustment> = emptyList(),
+    val courseOverrides: List<NativeCourseOverride> = emptyList(),
     val campusItems: List<NativeCampusItem> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = "1.1"
+        const val CURRENT_SCHEMA_VERSION = "1.2"
         const val SUPPORTED_MAJOR_VERSION = 1
     }
 }
@@ -85,6 +88,24 @@ data class NativeAdjustment(
 )
 
 @Serializable
+data class NativeCourseOverride(
+    val date: String,
+    val type: String = CourseOverrideType.MODIFY_ONCE.name,
+    val courseName: String,
+    val targetStartNode: Int? = null,
+    val targetEndNode: Int? = null,
+    val isCustomTime: Boolean = false,
+    val newStartNode: Int? = null,
+    val newEndNode: Int? = null,
+    val customStartTime: String? = null,
+    val customEndTime: String? = null,
+    val newLocation: String = "",
+    val newTeacher: String = "",
+    val color: String = "",
+    val note: String = ""
+)
+
+@Serializable
 data class NativeCampusItem(
     val category: String = CampusItemCategory.TODO.name,
     val courseName: String = "",
@@ -105,6 +126,7 @@ object NativeJsonCodec {
         prettyPrint = true
         encodeDefaults = true
         ignoreUnknownKeys = true
+        coerceInputValues = true
     }
 
     fun encode(
@@ -153,6 +175,24 @@ object NativeJsonCodec {
                     note = a.note
                 )
             },
+            courseOverrides = bundle.courseOverrides.map { o ->
+                NativeCourseOverride(
+                    date = o.date,
+                    type = o.type.name,
+                    courseName = o.courseName,
+                    targetStartNode = o.targetStartNode,
+                    targetEndNode = o.targetEndNode,
+                    isCustomTime = o.isCustomTime,
+                    newStartNode = o.newStartNode,
+                    newEndNode = o.newEndNode,
+                    customStartTime = o.customStartTime,
+                    customEndTime = o.customEndTime,
+                    newLocation = o.newLocation,
+                    newTeacher = o.newTeacher,
+                    color = o.colorHex,
+                    note = o.note
+                )
+            },
             campusItems = campusItems.map { item ->
                 NativeCampusItem(
                     category = item.category.name,
@@ -176,8 +216,8 @@ object NativeJsonCodec {
         val doc = prettyJson.decodeFromString<NativeScheduleDocument>(rawJson)
         val major = doc.schemaVersion.substringBefore('.').toIntOrNull()
             ?: error("schemaVersion 格式非法：${doc.schemaVersion}")
-        if (major > NativeScheduleDocument.SUPPORTED_MAJOR_VERSION) {
-            error("文件主版本(${doc.schemaVersion})高于当前应用支持版本(${NativeScheduleDocument.CURRENT_SCHEMA_VERSION})，请升级应用后重试")
+        if (major <= 0 || major > NativeScheduleDocument.SUPPORTED_MAJOR_VERSION) {
+            error("文件主版本(${doc.schemaVersion})不受当前应用支持(${NativeScheduleDocument.CURRENT_SCHEMA_VERSION})，请检查文件或升级应用")
         }
 
         val slots = if (doc.timeSlots.isEmpty()) {
@@ -245,6 +285,29 @@ object NativeJsonCodec {
             )
         }
 
+        val courseOverrides = doc.courseOverrides.mapNotNull { o ->
+            val date = o.date.trim()
+            val courseName = o.courseName.trim()
+            if (date.isEmpty() || courseName.isEmpty()) return@mapNotNull null
+            CourseOverride(
+                date = date,
+                type = runCatching { CourseOverrideType.valueOf(o.type.trim().uppercase()) }
+                    .getOrDefault(CourseOverrideType.MODIFY_ONCE),
+                courseName = courseName,
+                targetStartNode = o.targetStartNode,
+                targetEndNode = o.targetEndNode,
+                isCustomTime = o.isCustomTime,
+                newStartNode = o.newStartNode,
+                newEndNode = o.newEndNode,
+                customStartTime = o.customStartTime?.trim()?.takeIf { it.isNotEmpty() },
+                customEndTime = o.customEndTime?.trim()?.takeIf { it.isNotEmpty() },
+                newLocation = o.newLocation.trim(),
+                newTeacher = o.newTeacher.trim(),
+                colorHex = if (CoursePalette.isValidHexColor(o.color)) o.color else "",
+                note = o.note.trim()
+            )
+        }
+
         ScheduleBundle(
             schedule = ScheduleConfig(
                 name = doc.schedule.name,
@@ -256,7 +319,8 @@ object NativeJsonCodec {
             timeSlots = slots,
             courses = courses,
             adjustments = adjustments,
-            campusItems = campusItems
+            campusItems = campusItems,
+            courseOverrides = courseOverrides
         )
     }
 }

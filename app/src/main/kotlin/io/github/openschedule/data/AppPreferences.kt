@@ -5,11 +5,39 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** 课表全局显示偏好 */
+/** 课表全局显示与壁纸外观偏好 */
 data class DisplaySettings(
     val showNonCurrentWeekCourses: Boolean = false,
-    val showWeekend: Boolean = true
+    val showWeekend: Boolean = true,
+    /** 自定义课表背景壁纸路径（私有目录文件，null 表示纯色默认背景） */
+    val wallpaperPath: String? = null,
+    /** 壁纸遮罩柔和度（0.0f..0.75f，浅色模式叠白柔化、深色模式叠黑压暗以保文字清晰） */
+    val wallpaperDimAlpha: Float = 0.28f,
+    /** 课程卡片不透明度（0.55f..1.0f，低于 1.0f 时配合微亮描边呈现通透毛玻璃质感） */
+    val cardOpacity: Float = 0.90f
 )
+
+/** 现有 3 款桌面小组件的背景与文字配色风格 */
+enum class WidgetStyleMode(val label: String) {
+    FOLLOW_SYSTEM("跟随系统"),
+    LIGHT("浅色底 · 深色字"),
+    DARK("深色底 · 浅色字"),
+    TRANSPARENT_DARK_TEXT("透明底 · 深色字"),
+    TRANSPARENT_LIGHT_TEXT("透明底 · 浅色字")
+}
+
+/** 桌面小组件透明度与配色偏好（统一作用于今日 4×2、今日 2×2、下节课 2×2） */
+data class WidgetAppearanceSettings(
+    val styleMode: WidgetStyleMode = WidgetStyleMode.FOLLOW_SYSTEM,
+    /** 背景不透明度百分比（0 = 全透明，100 = 完全不透明实色） */
+    val bgOpacityPercent: Int = 92
+)
+
+/** 上课自动静音模式 */
+enum class AutoMuteMode(val label: String) {
+    VIBRATE("仅震动（推荐）"),
+    SILENT("完全静音")
+}
 
 /** 提醒通知提示样式（分别对应独立 Android 通知渠道，切换立即生效） */
 enum class ReminderAlertStyle(val label: String) {
@@ -18,7 +46,7 @@ enum class ReminderAlertStyle(val label: String) {
     SILENT("静默通知")
 }
 
-/** 课程提醒偏好 */
+/** 课程提醒与上课自动静音偏好 */
 data class ReminderSettings(
     /** 闹钟通知总开关：由用户自主决定是否需要任何课前/早晚/待办闹钟通知（默认关闭） */
     val masterNotificationEnabled: Boolean = false,
@@ -30,7 +58,12 @@ data class ReminderSettings(
     val morningSummaryEnabled: Boolean = false,
     val morningSummaryTime: String = "07:30",
     val eveningPreviewEnabled: Boolean = false,
-    val eveningPreviewTime: String = "21:30"
+    val eveningPreviewTime: String = "21:30",
+    /** 上课自动静音开关（独立于通知弹窗，可单独开启） */
+    val autoMuteEnabled: Boolean = false,
+    val autoMuteMode: AutoMuteMode = AutoMuteMode.VIBRATE,
+    /** 自动合并间隔 ≤25 分钟的连堂课，课间不反复切回响铃 */
+    val autoMuteMergeContinuous: Boolean = true
 )
 
 /** 应用主题模式 */
@@ -64,6 +97,12 @@ class AppPreferences(context: Context) {
     private val _startPage = MutableStateFlow(loadStartPage())
     val startPage: StateFlow<StartPage> = _startPage.asStateFlow()
 
+    private val _widgetAppearance = MutableStateFlow(loadWidgetAppearance())
+    val widgetAppearance: StateFlow<WidgetAppearanceSettings> = _widgetAppearance.asStateFlow()
+
+    private val _autoMuteActive = MutableStateFlow(prefs.getBoolean(KEY_AUTO_MUTE_ACTIVE, false))
+    val autoMuteActive: StateFlow<Boolean> = _autoMuteActive.asStateFlow()
+
     fun setShowNonCurrentWeekCourses(show: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_NON_CURRENT_WEEK, show).apply()
         _displaySettings.value = _displaySettings.value.copy(showNonCurrentWeekCourses = show)
@@ -73,6 +112,61 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_SHOW_WEEKEND, show).apply()
         _displaySettings.value = _displaySettings.value.copy(showWeekend = show)
     }
+
+    fun setScheduleWallpaper(path: String?) {
+        val clean = path?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit().putString(KEY_WALLPAPER_PATH, clean).apply()
+        _displaySettings.value = _displaySettings.value.copy(wallpaperPath = clean)
+    }
+
+    fun setWallpaperDimAlpha(alpha: Float) {
+        val safe = alpha.coerceIn(0f, 0.75f)
+        prefs.edit().putFloat(KEY_WALLPAPER_DIM_ALPHA, safe).apply()
+        _displaySettings.value = _displaySettings.value.copy(wallpaperDimAlpha = safe)
+    }
+
+    fun setCardOpacity(opacity: Float) {
+        val safe = opacity.coerceIn(0.55f, 1f)
+        prefs.edit().putFloat(KEY_CARD_OPACITY, safe).apply()
+        _displaySettings.value = _displaySettings.value.copy(cardOpacity = safe)
+    }
+
+    fun updateWidgetAppearance(settings: WidgetAppearanceSettings) {
+        val normalized = settings.copy(bgOpacityPercent = settings.bgOpacityPercent.coerceIn(0, 100))
+        prefs.edit()
+            .putString(KEY_WIDGET_STYLE_MODE, normalized.styleMode.name)
+            .putInt(KEY_WIDGET_BG_OPACITY, normalized.bgOpacityPercent)
+            .apply()
+        _widgetAppearance.value = normalized
+    }
+
+    /** 供小组件在后台进程直接读取最新外观偏好 */
+    fun readWidgetAppearanceOnce(): WidgetAppearanceSettings = loadWidgetAppearance()
+
+    /** 记录上课自动静音的运行态，用于下课安全恢复课前铃声模式 */
+    fun saveAutoMuteRuntimeState(active: Boolean, savedRingerMode: Int, appliedRingerMode: Int) {
+        prefs.edit()
+            .putBoolean(KEY_AUTO_MUTE_ACTIVE, active)
+            .putInt(KEY_AUTO_MUTE_SAVED_RINGER, savedRingerMode)
+            .putInt(KEY_AUTO_MUTE_APPLIED_RINGER, appliedRingerMode)
+            .apply()
+        _autoMuteActive.value = active
+    }
+
+    fun clearAutoMuteRuntimeState() {
+        prefs.edit()
+            .putBoolean(KEY_AUTO_MUTE_ACTIVE, false)
+            .remove(KEY_AUTO_MUTE_SAVED_RINGER)
+            .remove(KEY_AUTO_MUTE_APPLIED_RINGER)
+            .apply()
+        _autoMuteActive.value = false
+    }
+
+    fun isAutoMuteCurrentlyActive(): Boolean = prefs.getBoolean(KEY_AUTO_MUTE_ACTIVE, false)
+
+    fun getAutoMuteSavedRingerMode(): Int = prefs.getInt(KEY_AUTO_MUTE_SAVED_RINGER, -1)
+
+    fun getAutoMuteAppliedRingerMode(): Int = prefs.getInt(KEY_AUTO_MUTE_APPLIED_RINGER, -1)
 
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
@@ -104,13 +198,28 @@ class AppPreferences(context: Context) {
             .putString(KEY_REMINDER_MORNING_TIME, normalized.morningSummaryTime)
             .putBoolean(KEY_REMINDER_EVENING_ENABLED, normalized.eveningPreviewEnabled)
             .putString(KEY_REMINDER_EVENING_TIME, normalized.eveningPreviewTime)
+            .putBoolean(KEY_AUTO_MUTE_ENABLED, normalized.autoMuteEnabled)
+            .putString(KEY_AUTO_MUTE_MODE, normalized.autoMuteMode.name)
+            .putBoolean(KEY_AUTO_MUTE_MERGE, normalized.autoMuteMergeContinuous)
             .apply()
         _reminderSettings.value = normalized
     }
 
     private fun loadDisplaySettings(): DisplaySettings = DisplaySettings(
         showNonCurrentWeekCourses = prefs.getBoolean(KEY_SHOW_NON_CURRENT_WEEK, false),
-        showWeekend = prefs.getBoolean(KEY_SHOW_WEEKEND, true)
+        showWeekend = prefs.getBoolean(KEY_SHOW_WEEKEND, true),
+        wallpaperPath = prefs.getString(KEY_WALLPAPER_PATH, null)?.takeIf { it.isNotBlank() },
+        wallpaperDimAlpha = prefs.getFloat(KEY_WALLPAPER_DIM_ALPHA, 0.28f).coerceIn(0f, 0.75f),
+        cardOpacity = prefs.getFloat(KEY_CARD_OPACITY, 0.90f).coerceIn(0.55f, 1f)
+    )
+
+    private fun loadWidgetAppearance(): WidgetAppearanceSettings = WidgetAppearanceSettings(
+        styleMode = runCatching {
+            WidgetStyleMode.valueOf(
+                prefs.getString(KEY_WIDGET_STYLE_MODE, WidgetStyleMode.FOLLOW_SYSTEM.name).orEmpty()
+            )
+        }.getOrDefault(WidgetStyleMode.FOLLOW_SYSTEM),
+        bgOpacityPercent = prefs.getInt(KEY_WIDGET_BG_OPACITY, 92).coerceIn(0, 100)
     )
 
     private fun loadReminderSettings(): ReminderSettings {
@@ -137,7 +246,12 @@ class AppPreferences(context: Context) {
             morningSummaryEnabled = morning,
             morningSummaryTime = normalizeHHmm(prefs.getString(KEY_REMINDER_MORNING_TIME, "07:30"), "07:30"),
             eveningPreviewEnabled = evening,
-            eveningPreviewTime = normalizeHHmm(prefs.getString(KEY_REMINDER_EVENING_TIME, "21:30"), "21:30")
+            eveningPreviewTime = normalizeHHmm(prefs.getString(KEY_REMINDER_EVENING_TIME, "21:30"), "21:30"),
+            autoMuteEnabled = prefs.getBoolean(KEY_AUTO_MUTE_ENABLED, false),
+            autoMuteMode = runCatching {
+                AutoMuteMode.valueOf(prefs.getString(KEY_AUTO_MUTE_MODE, AutoMuteMode.VIBRATE.name).orEmpty())
+            }.getOrDefault(AutoMuteMode.VIBRATE),
+            autoMuteMergeContinuous = prefs.getBoolean(KEY_AUTO_MUTE_MERGE, true)
         )
     }
 
@@ -170,5 +284,16 @@ class AppPreferences(context: Context) {
         private const val KEY_REMINDER_MORNING_TIME = "reminder_morning_time"
         private const val KEY_REMINDER_EVENING_ENABLED = "reminder_evening_enabled"
         private const val KEY_REMINDER_EVENING_TIME = "reminder_evening_time"
+        private const val KEY_WALLPAPER_PATH = "schedule_wallpaper_path"
+        private const val KEY_WALLPAPER_DIM_ALPHA = "schedule_wallpaper_dim_alpha"
+        private const val KEY_CARD_OPACITY = "schedule_card_opacity"
+        private const val KEY_WIDGET_STYLE_MODE = "widget_style_mode"
+        private const val KEY_WIDGET_BG_OPACITY = "widget_bg_opacity_percent"
+        private const val KEY_AUTO_MUTE_ENABLED = "auto_mute_enabled"
+        private const val KEY_AUTO_MUTE_MODE = "auto_mute_mode"
+        private const val KEY_AUTO_MUTE_MERGE = "auto_mute_merge_continuous"
+        private const val KEY_AUTO_MUTE_ACTIVE = "auto_mute_runtime_active"
+        private const val KEY_AUTO_MUTE_SAVED_RINGER = "auto_mute_saved_ringer_mode"
+        private const val KEY_AUTO_MUTE_APPLIED_RINGER = "auto_mute_applied_ringer_mode"
     }
 }

@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.sp
 import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.Course
+import io.github.openschedule.core.model.CourseOverride
+import io.github.openschedule.core.model.CourseOverrideType
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.ResolvedCourseSession
 import io.github.openschedule.core.model.ScheduleBundle
@@ -92,12 +94,16 @@ fun TodayScheduleScreen(
     campusItems: List<CampusItem> = emptyList(),
     onSaveCourse: (Course) -> Unit = {},
     onDeleteCourse: (Long) -> Unit = {},
+    onSaveCourseOverride: (CourseOverride) -> Unit = {},
+    onDeleteCourseOverride: (Long) -> Unit = {},
     onToggleTodoComplete: (Long, Boolean) -> Unit = { _, _ -> },
     onOpenTodoTab: () -> Unit = {}
 ) {
     var dayOffset by remember { mutableIntStateOf(0) } // 0 = 今天, 1 = 明天
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var editingCourse by remember { mutableStateOf<Course?>(null) }
+    var quickActionTarget by remember { mutableStateOf<CourseQuickActionTarget?>(null) }
+    var modifyOnceTarget by remember { mutableStateOf<CourseQuickActionTarget?>(null) }
 
     // 每 30 秒刷新一次实时倒计时与上课状态
     LaunchedEffect(Unit) {
@@ -301,7 +307,14 @@ fun TodayScheduleScreen(
                 isDark = isDark,
                 onClickCourse = { item ->
                     val hex = resolvedColorByCourseId[item.course.id] ?: item.course.colorHex
-                    editingCourse = item.course.copy(colorHex = hex)
+                    quickActionTarget = CourseQuickActionTarget(
+                        date = targetDate,
+                        course = item.course,
+                        session = item.session,
+                        resolvedColorHex = hex,
+                        overrideBadge = item.overrideBadge,
+                        overrideId = item.overrideId
+                    )
                 }
             )
         }
@@ -320,7 +333,7 @@ fun TodayScheduleScreen(
                 )
                 if (daySessions.isNotEmpty()) {
                     Text(
-                        text = "点击课程可编辑",
+                        text = "点击可临调或编辑",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -378,7 +391,14 @@ fun TodayScheduleScreen(
                     isLast = index == daySessions.lastIndex,
                     isDark = isDark,
                     onClick = {
-                        editingCourse = item.course.copy(colorHex = resolvedHex)
+                        quickActionTarget = CourseQuickActionTarget(
+                            date = targetDate,
+                            course = item.course,
+                            session = item.session,
+                            resolvedColorHex = resolvedHex,
+                            overrideBadge = item.overrideBadge,
+                            overrideId = item.overrideId
+                        )
                     }
                 )
             }
@@ -474,7 +494,51 @@ fun TodayScheduleScreen(
         }
     }
 
-    // 点击课程直达编辑弹窗
+    quickActionTarget?.let { target ->
+        CourseQuickActionDialog(
+            target = target,
+            onDismiss = { quickActionTarget = null },
+            onEditFullCourse = {
+                quickActionTarget = null
+                editingCourse = target.course.copy(colorHex = target.resolvedColorHex)
+            },
+            onModifyOnce = {
+                quickActionTarget = null
+                modifyOnceTarget = target
+            },
+            onCancelOnce = {
+                quickActionTarget = null
+                onSaveCourseOverride(
+                    CourseOverride(
+                        date = target.date.toString(),
+                        type = CourseOverrideType.CANCEL_ONCE,
+                        courseName = target.course.name.trim(),
+                        targetStartNode = target.session.startNode,
+                        targetEndNode = target.session.endNode,
+                        note = "单次停课"
+                    )
+                )
+            },
+            onRevertOverride = { ovId ->
+                quickActionTarget = null
+                onDeleteCourseOverride(ovId)
+            }
+        )
+    }
+
+    modifyOnceTarget?.let { target ->
+        SingleSessionOverrideDialog(
+            target = target,
+            maxNodes = bundle?.schedule?.maxNodesPerDay ?: 12,
+            onDismiss = { modifyOnceTarget = null },
+            onConfirm = { ov ->
+                modifyOnceTarget = null
+                onSaveCourseOverride(ov)
+            }
+        )
+    }
+
+    // 点击课程编辑整门课弹窗
     editingCourse?.let { target ->
         CourseEditFullScreenDialog(
             initial = target,

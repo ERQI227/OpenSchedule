@@ -29,18 +29,26 @@ class NextClassWidgetProvider : AppWidgetProvider() {
                 val app = context.applicationContext as? OpenScheduleApplication
                 val bundle = app?.repository?.getCurrentScheduleBundleOnce()
                 val snapshot = ScheduleWidgetData.findNextClass(bundle)
+                val palette = WidgetThemeHelper.resolve(context)
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_next_class)
+                    views.setInt(R.id.iv_widget_bg, "setColorFilter", palette.bgTintColor)
+                    views.setInt(R.id.iv_widget_bg, "setImageAlpha", palette.bgAlpha)
                     views.setTextViewText(R.id.tv_next_badge, snapshot.badgeText)
+                    views.setTextColor(R.id.tv_next_badge, palette.badgeText)
                     views.setTextViewText(R.id.tv_next_week, snapshot.weekLabel)
+                    views.setTextColor(R.id.tv_next_week, palette.textMuted)
                     views.setTextViewText(R.id.tv_next_course_name, snapshot.courseName)
+                    views.setTextColor(R.id.tv_next_course_name, palette.textPrimary)
                     views.setTextViewText(R.id.tv_next_time, snapshot.timeLine)
+                    views.setTextColor(R.id.tv_next_time, palette.badgeText)
                     views.setInt(R.id.iv_next_color_bar, "setColorFilter", snapshot.colorInt)
 
                     if (snapshot.locationLine.isNotBlank()) {
                         views.setViewVisibility(R.id.tv_next_location, View.VISIBLE)
                         views.setTextViewText(R.id.tv_next_location, snapshot.locationLine)
+                        views.setTextColor(R.id.tv_next_location, palette.textSecondary)
                     } else {
                         views.setViewVisibility(R.id.tv_next_location, View.GONE)
                     }

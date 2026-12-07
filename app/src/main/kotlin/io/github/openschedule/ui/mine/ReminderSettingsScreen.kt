@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Warning
@@ -86,8 +87,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.openschedule.data.AutoMuteMode
 import io.github.openschedule.data.ReminderAlertStyle
 import io.github.openschedule.data.ReminderSettings
+import io.github.openschedule.reminder.AutoMuteHelper
 import io.github.openschedule.reminder.PlannedReminderPreview
 import io.github.openschedule.reminder.ReminderKind
 
@@ -97,10 +100,12 @@ import io.github.openschedule.reminder.ReminderKind
 internal fun ReminderSettingsScreen(
     settings: ReminderSettings,
     upcomingReminders: List<PlannedReminderPreview>,
+    isAutoMuteActive: Boolean = false,
     onBack: () -> Unit,
     onUpdateSettings: (ReminderSettings) -> Unit,
     onRefreshReminders: () -> Unit,
     onSendTestReminder: () -> Unit,
+    onRestoreRingerNow: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -540,6 +545,118 @@ internal fun ReminderSettingsScreen(
                     Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("发送一条测试提醒（按当前样式）")
+                }
+            }
+
+            // 8. 上课自动静音（独立于通知弹窗总开关，可单独开启）
+            val dndGranted = remember(permissionRefreshTick) {
+                AutoMuteHelper.hasDndPolicyAccess(context)
+            }
+            SectionTitle("上课自动静音")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    SwitchSettingRow(
+                        title = "上课自动静音 / 仅震动",
+                        subtitle = "上课时自动切静音或震动，下课自动恢复原响铃（独立于通知提醒）",
+                        checked = settings.autoMuteEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable && !dndGranted) {
+                                onShowMessage("请先在下方授予「勿扰模式访问权限」，否则系统禁止自动静音")
+                            }
+                            onUpdateSettings(settings.copy(autoMuteEnabled = enable))
+                        }
+                    )
+
+                    if (settings.autoMuteEnabled || isAutoMuteActive) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        PermissionCheckRow(
+                            icon = Icons.Default.NotificationsOff,
+                            title = "勿扰模式访问权限",
+                            subtitle = if (dndGranted) "已授权，可自动切换震动或静音" else "必选权限：点击前往系统设置授予简时课表权限",
+                            granted = dndGranted,
+                            onClick = { AutoMuteHelper.openDndPolicySettings(context) }
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "上课静音方式",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    AutoMuteMode.entries.forEach { mode ->
+                                        val selected = settings.autoMuteMode == mode
+                                        Surface(
+                                            onClick = { onUpdateSettings(settings.copy(autoMuteMode = mode)) },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = mode.label,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SwitchSettingRow(
+                            title = "自动合并连堂课",
+                            subtitle = "课间间隔不超过 25 分钟时不反复切回响铃，待连堂结束再恢复",
+                            checked = settings.autoMuteMergeContinuous,
+                            onCheckedChange = { merge ->
+                                onUpdateSettings(settings.copy(autoMuteMergeContinuous = merge))
+                            }
+                        )
+
+                        if (isAutoMuteActive) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    onClick = onRestoreRingerNow
+                                ) {
+                                    Text("当前处于自动静音中 · 立即恢复响铃")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

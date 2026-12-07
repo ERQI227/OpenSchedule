@@ -181,4 +181,66 @@ class ScheduleDateResolverTest {
         assertEquals(2, ScheduleDateResolver.rawWeekIndex(sundayConfig.startDate, w2Sun!!, weekStartDay = 7))
         assertEquals(2, WeekUtils.currentWeekIndex(sundayConfig.startDate, w2Sun, totalWeeks = 20, weekStartDay = 7))
     }
+
+    @Test
+    fun `course overrides support cancel once, modify once, and extra class without affecting other weeks`() {
+        // 2026-09-07（第 1 周周一，单周）有「大学物理实验（单周）」1-2节 物理楼201
+        // 2026-09-21（第 3 周周一，单周）同样有该课
+        val base = buildBundle(emptyList())
+        val withOverrides = base.copy(
+            courseOverrides = listOf(
+                // 仅 09-07 换教室并改到第 3-4 节
+                CourseOverride(
+                    id = 1L,
+                    date = "2026-09-07",
+                    type = CourseOverrideType.MODIFY_ONCE,
+                    courseName = "大学物理实验（单周）",
+                    targetStartNode = 1,
+                    targetEndNode = 2,
+                    newStartNode = 3,
+                    newEndNode = 4,
+                    newLocation = "实验中心B402"
+                ),
+                // 仅 09-21 单次停课
+                CourseOverride(
+                    id = 2L,
+                    date = "2026-09-21",
+                    type = CourseOverrideType.CANCEL_ONCE,
+                    courseName = "大学物理实验（单周）",
+                    targetStartNode = 1,
+                    targetEndNode = 2
+                ),
+                // 09-21 临时加一节补课
+                CourseOverride(
+                    id = 3L,
+                    date = "2026-09-21",
+                    type = CourseOverrideType.EXTRA_ONCE,
+                    courseName = "考前串讲补课",
+                    newStartNode = 5,
+                    newEndNode = 6,
+                    newLocation = "明理楼101"
+                )
+            )
+        )
+
+        val day1 = ScheduleDateResolver.activeSessionsForDate(withOverrides, LocalDate.of(2026, 9, 7))
+        assertEquals(1, day1.size)
+        assertEquals("临调", day1.first().overrideBadge)
+        assertEquals("实验中心B402", day1.first().location)
+        assertEquals(3, day1.first().session.startNode)
+        assertEquals(4, day1.first().session.endNode)
+
+        val day3 = ScheduleDateResolver.activeSessionsForDate(withOverrides, LocalDate.of(2026, 9, 21))
+        assertEquals(1, day3.size)
+        assertEquals("考前串讲补课", day3.first().course.name)
+        assertEquals("加课", day3.first().overrideBadge)
+        assertEquals("明理楼101", day3.first().location)
+
+        // 第 5 周周一 2026-10-05 不受任何单节微调影响，恢复原样
+        val day5 = ScheduleDateResolver.activeSessionsForDate(withOverrides, LocalDate.of(2026, 10, 5))
+        assertEquals(1, day5.size)
+        assertEquals("物理楼201", day5.first().location)
+        assertEquals(1, day5.first().session.startNode)
+        assertEquals(null, day5.first().overrideBadge)
+    }
 }

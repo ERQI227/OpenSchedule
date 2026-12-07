@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.openschedule.MainActivity
 import io.github.openschedule.OpenScheduleApplication
+import io.github.openschedule.data.AutoMuteMode
 import io.github.openschedule.data.ReminderAlertStyle
 import io.github.openschedule.widget.ScheduleWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +39,22 @@ class CourseReminderReceiver : BroadcastReceiver() {
                     Log.e(TAG, "Failed to reschedule widget refresh", e)
                 } finally {
                     pendingResult.finish()
+                }
+            }
+            return
+        }
+
+        val autoMuteAction = intent.getStringExtra(EXTRA_AUTO_MUTE_ACTION)
+        if (!autoMuteAction.isNullOrBlank()) {
+            when (autoMuteAction) {
+                AUTO_MUTE_ACTION_MUTE -> {
+                    val modeName = intent.getStringExtra(EXTRA_AUTO_MUTE_MODE)
+                    val mode = runCatching { AutoMuteMode.valueOf(modeName.orEmpty()) }
+                        .getOrDefault(AutoMuteMode.VIBRATE)
+                    AutoMuteHelper.applyClassMute(context, mode)
+                }
+                AUTO_MUTE_ACTION_RESTORE -> {
+                    AutoMuteHelper.restoreAfterClass(context, force = false)
                 }
             }
             return
@@ -101,6 +118,10 @@ class CourseReminderReceiver : BroadcastReceiver() {
         const val EXTRA_ALERT_STYLE = "extra_alert_style"
         const val EXTRA_WIDGET_REFRESH_ONLY = "extra_widget_refresh_only"
         const val EXTRA_DAILY_RESCHEDULE_ONLY = "extra_daily_reschedule_only"
+        const val EXTRA_AUTO_MUTE_ACTION = "extra_auto_mute_action"
+        const val EXTRA_AUTO_MUTE_MODE = "extra_auto_mute_mode"
+        const val AUTO_MUTE_ACTION_MUTE = "MUTE"
+        const val AUTO_MUTE_ACTION_RESTORE = "RESTORE"
 
         fun channelIdFor(style: ReminderAlertStyle): String = when (style) {
             ReminderAlertStyle.SOUND_AND_VIBRATE -> CHANNEL_SOUND_VIBRATE

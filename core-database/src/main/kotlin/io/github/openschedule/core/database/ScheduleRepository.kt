@@ -3,6 +3,7 @@ package io.github.openschedule.core.database
 import androidx.room.withTransaction
 import io.github.openschedule.core.database.entity.CampusItemEntity
 import io.github.openschedule.core.database.entity.CourseEntity
+import io.github.openschedule.core.database.entity.CourseOverrideEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
 import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
 import io.github.openschedule.core.database.entity.ScheduleEntity
@@ -12,6 +13,8 @@ import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.CampusItemCategory
 import io.github.openschedule.core.model.Course
+import io.github.openschedule.core.model.CourseOverride
+import io.github.openschedule.core.model.CourseOverrideType
 import io.github.openschedule.core.model.CoursePalette
 import io.github.openschedule.core.model.CourseSession
 import io.github.openschedule.core.model.DefaultTimeSlots
@@ -243,6 +246,16 @@ class ScheduleRepository(private val database: AppDatabase) {
         dao.deleteAdjustment(adjustmentId)
     }
 
+    /** 新增或修改单节课程临时微调记录（仅当日停课 / 换教室 / 临时加课） */
+    suspend fun upsertCourseOverride(scheduleId: Long, override: CourseOverride): Long {
+        return dao.upsertCourseOverride(override.toEntity(scheduleId))
+    }
+
+    /** 删除单条单节临时微调记录（恢复该日原样） */
+    suspend fun deleteCourseOverride(overrideId: Long) {
+        dao.deleteCourseOverride(overrideId)
+    }
+
     suspend fun getCurrentScheduleBundleOnce(): ScheduleBundle? =
         dao.getCurrentScheduleDetails()?.toDomain()
 
@@ -288,6 +301,9 @@ class ScheduleRepository(private val database: AppDatabase) {
                         // 导入调休必须归零主键，避免按原 id 覆盖/误删其他课表的调休记录
                         dao.upsertAdjustments(bundle.adjustments.map { it.copy(id = 0L).toEntity(newId) })
                     }
+                    if (bundle.courseOverrides.isNotEmpty()) {
+                        dao.upsertCourseOverrides(bundle.courseOverrides.map { it.copy(id = 0L).toEntity(newId) })
+                    }
                     newId to 0
                 }
 
@@ -330,6 +346,10 @@ class ScheduleRepository(private val database: AppDatabase) {
                     dao.deleteAdjustmentsBySchedule(targetId)
                     if (bundle.adjustments.isNotEmpty()) {
                         dao.upsertAdjustments(bundle.adjustments.map { it.copy(id = 0L).toEntity(targetId) })
+                    }
+                    dao.deleteCourseOverridesBySchedule(targetId)
+                    if (bundle.courseOverrides.isNotEmpty()) {
+                        dao.upsertCourseOverrides(bundle.courseOverrides.map { it.copy(id = 0L).toEntity(targetId) })
                     }
                     targetId to 0
                 }
@@ -387,6 +407,18 @@ class ScheduleRepository(private val database: AppDatabase) {
                             .map { it.copy(id = 0L).toEntity(targetId) }
                         if (freshAdjustments.isNotEmpty()) {
                             dao.upsertAdjustments(freshAdjustments)
+                        }
+                    }
+                    // 合并缺失的单节临时微调记录（按内容指纹去重）
+                    if (bundle.courseOverrides.isNotEmpty()) {
+                        val existingOverrideKeys = existingBundle.courseOverrides
+                            .map { courseOverrideFingerprint(it) }
+                            .toMutableSet()
+                        val freshOverrides = bundle.courseOverrides
+                            .filter { existingOverrideKeys.add(courseOverrideFingerprint(it)) }
+                            .map { it.copy(id = 0L).toEntity(targetId) }
+                        if (freshOverrides.isNotEmpty()) {
+                            dao.upsertCourseOverrides(freshOverrides)
                         }
                     }
                     targetId to skipped
@@ -484,13 +516,57 @@ class ScheduleRepository(private val database: AppDatabase) {
                     note = a.note
                 )
             }
+        val domainOverrides = courseOverrides
+            .sortedWith(compareBy<CourseOverrideEntity> { it.date }.thenBy { it.id })
+            .map { o ->
+                CourseOverride(
+                    id = o.id,
+                    date = o.date,
+                    type = runCatching { CourseOverrideType.valueOf(o.type) }.getOrDefault(CourseOverrideType.MODIFY_ONCE),
+                    courseName = o.courseName,
+                    targetStartNode = o.targetStartNode,
+                    targetEndNode = o.targetEndNode,
+                    isCustomTime = o.isCustomTime,
+                    newStartNode = o.newStartNode,
+                    newEndNode = o.newEndNode,
+                    customStartTime = o.customStartTime,
+                    customEndTime = o.customEndTime,
+                    newLocation = o.newLocation,
+                    newTeacher = o.newTeacher,
+                    colorHex = o.colorHex,
+                    note = o.note
+                )
+            }
         return ScheduleBundle(
             schedule = schedule.toDomain(),
             timeSlots = slots,
             courses = domainCourses,
-            adjustments = domainAdjustments
+            adjustments = domainAdjustments,
+            courseOverrides = domainOverrides
         )
     }
+
+    private fun courseOverrideFingerprint(o: CourseOverride): String =
+        "${o.date.trim()}|${o.type.name}|${o.courseName.trim()}|${o.targetStartNode}|${o.newStartNode}|${o.newLocation.trim()}"
+
+    private fun CourseOverride.toEntity(scheduleId: Long) = CourseOverrideEntity(
+        id = id,
+        scheduleId = scheduleId,
+        date = date.trim(),
+        type = type.name,
+        courseName = courseName.trim(),
+        targetStartNode = targetStartNode,
+        targetEndNode = targetEndNode,
+        isCustomTime = isCustomTime,
+        newStartNode = newStartNode,
+        newEndNode = newEndNode,
+        customStartTime = customStartTime?.trim()?.takeIf { it.isNotBlank() },
+        customEndTime = customEndTime?.trim()?.takeIf { it.isNotBlank() },
+        newLocation = newLocation.trim(),
+        newTeacher = newTeacher.trim(),
+        colorHex = colorHex.trim(),
+        note = note.trim()
+    )
 
     private fun ScheduleAdjustment.toEntity(scheduleId: Long) = ScheduleAdjustmentEntity(
         id = id,

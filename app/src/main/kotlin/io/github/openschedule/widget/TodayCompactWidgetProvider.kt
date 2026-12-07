@@ -45,15 +45,24 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                 val datePrefix = if (feed.isShowingTomorrow) "明日 " else ""
                 val dateTitle = "$datePrefix${d.monthValue}/${d.dayOfMonth} ${WeekUtils.dayOfWeekName(d.dayOfWeek.value)}"
                 val weekLabel = if (bundle != null) {
-                    val w = WeekUtils.currentWeekIndex(bundle.schedule.startDate, d, bundle.schedule.totalWeeks)
+                    val w = WeekUtils.currentWeekIndex(
+                        bundle.schedule.startDate,
+                        d,
+                        bundle.schedule.totalWeeks,
+                        bundle.schedule.weekStartDay
+                    )
                     "第${w}周"
                 } else {
                     "课表"
                 }
+                val palette = WidgetThemeHelper.resolve(context)
 
                 for (widgetId in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_today_compact)
+                    views.setInt(R.id.iv_widget_bg, "setColorFilter", palette.bgTintColor)
+                    views.setInt(R.id.iv_widget_bg, "setImageAlpha", palette.bgAlpha)
                     views.setTextViewText(R.id.tv_compact_date, dateTitle)
+                    views.setTextColor(R.id.tv_compact_date, palette.textPrimary)
                     views.setTextViewText(
                         R.id.tv_compact_week,
                         when {
@@ -62,11 +71,14 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                             else -> weekLabel
                         }
                     )
+                    views.setTextColor(R.id.tv_compact_week, palette.badgeText)
 
                     if (feed.courses.isEmpty() && feed.todos.isEmpty()) {
                         views.setTextViewText(R.id.tv_compact_empty_title, "今明均无课与待办")
                         views.setTextViewText(R.id.tv_compact_empty_sub, "好好休息或自主学习吧")
                     }
+                    views.setTextColor(R.id.tv_compact_empty_title, palette.textPrimary)
+                    views.setTextColor(R.id.tv_compact_empty_sub, palette.textSecondary)
 
                     val openAppIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

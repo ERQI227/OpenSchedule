@@ -9,6 +9,8 @@ import io.github.openschedule.core.database.ScheduleRepository
 import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.Course
+import io.github.openschedule.core.model.CourseOverride
+import io.github.openschedule.core.model.CourseOverrideType
 import io.github.openschedule.core.model.DefaultTimeSlots
 import io.github.openschedule.core.model.ImportStrategy
 import io.github.openschedule.core.model.ScheduleAdjustment
@@ -21,6 +23,7 @@ import io.github.openschedule.data.DisplaySettings
 import io.github.openschedule.data.ReminderSettings
 import io.github.openschedule.data.StartPage
 import io.github.openschedule.data.ThemeMode
+import io.github.openschedule.data.WidgetAppearanceSettings
 import io.github.openschedule.importexport.DetectedJsonFormat
 import io.github.openschedule.importexport.IcsExporter
 import io.github.openschedule.importexport.ImportPreviewResult
@@ -111,6 +114,8 @@ class MainViewModel(
     val reminderSettings: StateFlow<ReminderSettings> = appPreferences.reminderSettings
     val themeMode: StateFlow<ThemeMode> = appPreferences.themeMode
     val startPage: StateFlow<StartPage> = appPreferences.startPage
+    val widgetAppearance: StateFlow<WidgetAppearanceSettings> = appPreferences.widgetAppearance
+    val autoMuteActive: StateFlow<Boolean> = appPreferences.autoMuteActive
 
     private val _updateCheckState = MutableStateFlow(UpdateCheckState())
     val updateCheckState: StateFlow<UpdateCheckState> = _updateCheckState.asStateFlow()
@@ -272,6 +277,23 @@ class MainViewModel(
         appPreferences.setShowWeekend(show)
     }
 
+    fun setScheduleWallpaper(path: String?) {
+        appPreferences.setScheduleWallpaper(path)
+    }
+
+    fun setWallpaperDimAlpha(alpha: Float) {
+        appPreferences.setWallpaperDimAlpha(alpha)
+    }
+
+    fun setCardOpacity(opacity: Float) {
+        appPreferences.setCardOpacity(opacity)
+    }
+
+    fun updateWidgetAppearance(settings: WidgetAppearanceSettings) {
+        appPreferences.updateWidgetAppearance(settings)
+        onRefreshWidgets()
+    }
+
     // ---------- 学期与当前课表参数设置 ----------
 
     fun updateStartDate(startDate: String) {
@@ -416,6 +438,27 @@ class MainViewModel(
         viewModelScope.launch {
             repository.deleteAdjustment(adjustmentId)
             _toastMessage.value = "已删除调休规则"
+        }
+    }
+
+    /** 保存单节课程临时微调（仅当日停课 / 换教室改节次 / 临时加课） */
+    fun saveCourseOverride(override: CourseOverride) {
+        val current = currentBundle.value?.schedule ?: return
+        viewModelScope.launch {
+            repository.upsertCourseOverride(current.id, override)
+            val actionText = when (override.type) {
+                CourseOverrideType.CANCEL_ONCE -> "已设置 ${override.date}「${override.courseName}」单次停课"
+                CourseOverrideType.MODIFY_ONCE -> "已保存 ${override.date}「${override.courseName}」临时调整"
+                CourseOverrideType.EXTRA_ONCE -> "已在 ${override.date} 临时加课「${override.courseName}」"
+            }
+            _toastMessage.value = "$actionText，课表与提醒已同步"
+        }
+    }
+
+    fun deleteCourseOverride(overrideId: Long) {
+        viewModelScope.launch {
+            repository.deleteCourseOverride(overrideId)
+            _toastMessage.value = "已撤销单节临时微调，恢复原定安排"
         }
     }
 

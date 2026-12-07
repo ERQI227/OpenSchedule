@@ -10,6 +10,7 @@ import io.github.openschedule.core.database.dao.CampusItemDao
 import io.github.openschedule.core.database.dao.ScheduleDao
 import io.github.openschedule.core.database.entity.CampusItemEntity
 import io.github.openschedule.core.database.entity.CourseEntity
+import io.github.openschedule.core.database.entity.CourseOverrideEntity
 import io.github.openschedule.core.database.entity.CourseSessionEntity
 import io.github.openschedule.core.database.entity.ScheduleAdjustmentEntity
 import io.github.openschedule.core.database.entity.ScheduleEntity
@@ -22,9 +23,10 @@ import io.github.openschedule.core.database.entity.TimeSlotEntity
         CourseEntity::class,
         CourseSessionEntity::class,
         ScheduleAdjustmentEntity::class,
-        CampusItemEntity::class
+        CampusItemEntity::class,
+        CourseOverrideEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -97,6 +99,47 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v3 -> v4 无损升级：新增单节课程级临时微调表 course_overrides（单次停课/换教室/临时加课） */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `course_overrides` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `schedule_id` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `course_name` TEXT NOT NULL,
+                        `target_start_node` INTEGER,
+                        `target_end_node` INTEGER,
+                        `is_custom_time` INTEGER NOT NULL,
+                        `new_start_node` INTEGER,
+                        `new_end_node` INTEGER,
+                        `custom_start_time` TEXT,
+                        `custom_end_time` TEXT,
+                        `new_location` TEXT NOT NULL,
+                        `new_teacher` TEXT NOT NULL,
+                        `color_hex` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        FOREIGN KEY(`schedule_id`) REFERENCES `schedules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_course_overrides_schedule_id`
+                    ON `course_overrides` (`schedule_id`)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_course_overrides_schedule_id_date`
+                    ON `course_overrides` (`schedule_id`, `date`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -106,7 +149,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // 显式使用 TRUNCATE 日志模式，确保 Android Auto Backup 拷贝单文件 open_schedule.db 时数据完整一致、不因漏掉 -wal 而丢数或损坏
                     .setJournalMode(JournalMode.TRUNCATE)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

@@ -53,6 +53,7 @@ import kotlinx.coroutines.withContext
 import io.github.openschedule.core.model.ScheduleBundle
 import io.github.openschedule.data.SafeStreamReader
 import io.github.openschedule.data.ThemeMode
+import io.github.openschedule.reminder.AutoMuteHelper
 import io.github.openschedule.ui.MainViewModel
 import io.github.openschedule.ui.mine.ImportExportTab
 import io.github.openschedule.ui.mine.MineSubPage
@@ -270,7 +271,9 @@ private fun OpenScheduleRoot(
     val campusItems by viewModel.campusItems.collectAsStateWithLifecycle()
     val selectedWeek by viewModel.selectedWeek.collectAsStateWithLifecycle()
     val displaySettings by viewModel.displaySettings.collectAsStateWithLifecycle()
+    val widgetAppearance by viewModel.widgetAppearance.collectAsStateWithLifecycle()
     val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
+    val isAutoMuteActive by viewModel.autoMuteActive.collectAsStateWithLifecycle()
     val upcomingReminders by viewModel.upcomingReminders.collectAsStateWithLifecycle()
     val jsonInput by viewModel.jsonInputText.collectAsStateWithLifecycle()
     val importPreview by viewModel.importPreview.collectAsStateWithLifecycle()
@@ -335,6 +338,8 @@ private fun OpenScheduleRoot(
                     campusItems = campusItems,
                     onSaveCourse = viewModel::saveCourse,
                     onDeleteCourse = viewModel::deleteCourse,
+                    onSaveCourseOverride = viewModel::saveCourseOverride,
+                    onDeleteCourseOverride = viewModel::deleteCourseOverride,
                     onToggleTodoComplete = viewModel::toggleCampusItemCompleted,
                     onOpenTodoTab = { selectedTab = 2 }
                 )
@@ -348,6 +353,8 @@ private fun OpenScheduleRoot(
                     onSwitchSchedule = viewModel::switchSchedule,
                     onSaveCourse = viewModel::saveCourse,
                     onDeleteCourse = viewModel::deleteCourse,
+                    onSaveCourseOverride = viewModel::saveCourseOverride,
+                    onDeleteCourseOverride = viewModel::deleteCourseOverride,
                     onExportLongImage = { b, week, dark ->
                         exportImageRequest = Triple(b, week, dark)
                     }
@@ -374,7 +381,9 @@ private fun OpenScheduleRoot(
                     allSchedules = allSchedules,
                     selectedWeek = selectedWeek,
                     displaySettings = displaySettings,
+                    widgetAppearance = widgetAppearance,
                     reminderSettings = reminderSettings,
+                    isAutoMuteActive = isAutoMuteActive,
                     upcomingReminders = upcomingReminders,
                     themeMode = themeMode,
                     startPage = startPage,
@@ -385,6 +394,10 @@ private fun OpenScheduleRoot(
                     ocrState = ocrState,
                     onSetShowNonCurrentWeek = viewModel::setShowNonCurrentWeekCourses,
                     onSetShowWeekend = viewModel::setShowWeekend,
+                    onSetWallpaperPath = viewModel::setScheduleWallpaper,
+                    onSetWallpaperDimAlpha = viewModel::setWallpaperDimAlpha,
+                    onSetCardOpacity = viewModel::setCardOpacity,
+                    onUpdateWidgetAppearance = viewModel::updateWidgetAppearance,
                     onSelectThemeMode = viewModel::setThemeMode,
                     onSelectStartPage = viewModel::setStartPage,
                     onCheckUpdate = viewModel::checkForUpdate,
@@ -398,8 +411,14 @@ private fun OpenScheduleRoot(
                     onUpdateReminderSettings = viewModel::updateReminderSettings,
                     onRefreshReminders = viewModel::refreshReminders,
                     onSendTestReminder = viewModel::sendTestReminder,
+                    onRestoreRingerNow = {
+                        val ok = AutoMuteHelper.restoreAfterClass(context, force = true)
+                        viewModel.showToast(if (ok) "已立即恢复手机响铃模式" else "恢复失败，请检查勿扰访问权限")
+                    },
                     onSaveAdjustment = viewModel::saveAdjustment,
                     onDeleteAdjustment = viewModel::deleteAdjustment,
+                    onSaveCourseOverride = viewModel::saveCourseOverride,
+                    onDeleteCourseOverride = viewModel::deleteCourseOverride,
                     onSwitchSchedule = viewModel::switchSchedule,
                     onCreateSchedule = viewModel::createSchedule,
                     onRenameSchedule = viewModel::renameSchedule,

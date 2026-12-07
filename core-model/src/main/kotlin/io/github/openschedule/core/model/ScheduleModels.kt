@@ -115,6 +115,45 @@ data class ScheduleAdjustment(
     val note: String = ""
 )
 
+/** 单节课程临时微调类型（仅对指定自然日生效，不影响其余周次） */
+@Serializable
+enum class CourseOverrideType {
+    /** 仅当日停课一次 */
+    CANCEL_ONCE,
+    /** 仅当日换教室 / 改节次 / 改教师 */
+    MODIFY_ONCE,
+    /** 指定自然日临时加一节补课 */
+    EXTRA_ONCE
+}
+
+/** 单节课程级临时微调记录（仅对 [date] 当日生效） */
+@Serializable
+data class CourseOverride(
+    val id: Long = 0L,
+    /** 生效日期，格式 YYYY-MM-DD */
+    val date: String,
+    val type: CourseOverrideType,
+    /** 目标课程名（EXTRA_ONCE 时即临时加课名称） */
+    val courseName: String,
+    /** 原课程起始节次（CANCEL_ONCE / MODIFY_ONCE 用于精准定位同日同名多节课；为空时匹配同名课） */
+    val targetStartNode: Int? = null,
+    val targetEndNode: Int? = null,
+    /** 调整后的节次或自定义时间（MODIFY_ONCE 留空表示沿用原时间；EXTRA_ONCE 必填） */
+    val isCustomTime: Boolean = false,
+    val newStartNode: Int? = null,
+    val newEndNode: Int? = null,
+    val customStartTime: String? = null,
+    val customEndTime: String? = null,
+    /** 调整后的教室（MODIFY_ONCE 留空表示沿用原教室） */
+    val newLocation: String = "",
+    /** 调整后的教师（MODIFY_ONCE 留空表示沿用原教师） */
+    val newTeacher: String = "",
+    /** 临时加课卡片颜色（留空自动按课名分配柔和色） */
+    val colorHex: String = "",
+    /** 备注，如「临时换教室」「因公停课一次」「期中补课」 */
+    val note: String = ""
+)
+
 /** 整张课表聚合快照（用于渲染、导入预览与备份导出） */
 @Serializable
 data class ScheduleBundle(
@@ -122,7 +161,8 @@ data class ScheduleBundle(
     val timeSlots: List<TimeSlot> = DefaultTimeSlots.standard12(),
     val courses: List<Course> = emptyList(),
     val adjustments: List<ScheduleAdjustment> = emptyList(),
-    val campusItems: List<CampusItem> = emptyList()
+    val campusItems: List<CampusItem> = emptyList(),
+    val courseOverrides: List<CourseOverride> = emptyList()
 )
 
 /** 预设高校 12 节标准作息模板 */
