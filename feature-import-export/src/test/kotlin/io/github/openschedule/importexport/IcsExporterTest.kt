@@ -75,4 +75,42 @@ class IcsExporterTest {
         assertFalse(result.content.contains("DTSTART;TZID=Asia/Shanghai:20260907T080000"))
         assertTrue(result.content.contains("TRIGGER:-PT15M\r\n"))
     }
+
+    @Test
+    fun `export includes week 1 sunday class when weekStartDay is Sunday`() {
+        // 开学周日 2026-09-06，第 1 周周日有课，不应漏导出
+        val bundle = ScheduleBundle(
+            schedule = ScheduleConfig(
+                id = 2L,
+                name = "周日起始学期",
+                startDate = "2026-09-07",
+                totalWeeks = 1,
+                weekStartDay = 7
+            ),
+            timeSlots = DefaultTimeSlots.standard12(),
+            courses = listOf(
+                Course(
+                    id = 20L,
+                    name = "周末选修课",
+                    sessions = listOf(
+                        CourseSession(
+                            id = 201L,
+                            dayOfWeek = 7,
+                            startNode = 1,
+                            endNode = 2,
+                            weeks = listOf(1),
+                            location = "报告厅"
+                        )
+                    )
+                )
+            )
+        )
+        val result = IcsExporter.export(
+            bundle = bundle,
+            alarmMinutesBefore = 0,
+            dtStampInstant = Instant.parse("2026-09-01T00:00:00Z")
+        )
+        assertEquals(1, result.eventCount)
+        assertTrue(result.content.contains("DTSTART;TZID=Asia/Shanghai:20260906T080000\r\n"))
+    }
 }

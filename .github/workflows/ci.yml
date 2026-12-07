@@ -34,6 +34,7 @@ jobs:
         run: >
           gradle
           :core-model:test
+          :core-database:testDebugUnitTest
           :feature-import-export:test
           :feature-ocr:test
           :app:testDebugUnitTest

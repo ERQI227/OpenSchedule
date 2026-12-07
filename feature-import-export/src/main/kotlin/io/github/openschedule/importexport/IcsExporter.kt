@@ -31,10 +31,9 @@ object IcsExporter {
         dtStampInstant: Instant = Instant.now()
     ): ExportResult {
         val totalWeeks = bundle.schedule.totalWeeks.coerceIn(1, 30)
-        val firstDay = ScheduleDateResolver.dateForWeekAndDay(
-            bundle.schedule.copy(weekStartDay = 1),
-            week = 1,
-            dayOfWeek = 1
+        val firstDay = ScheduleDateResolver.week1StartDate(
+            bundle.schedule.startDate,
+            bundle.schedule.weekStartDay
         ) ?: LocalDate.now()
         val lastDay = firstDay.plusDays(totalWeeks * 7L - 1L)
         val dtStamp = dtUtcFmt.format(dtStampInstant)

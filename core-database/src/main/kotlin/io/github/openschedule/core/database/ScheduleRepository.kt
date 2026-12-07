@@ -248,28 +248,33 @@ class ScheduleRepository(private val database: AppDatabase) {
 
     /**
      * 事务化导入课表：任意写入失败自动回滚
+     * @param replaceTimeSlots 覆盖当前课表时是否一并覆写作息时间表（拾光纯课程表 / OCR / 网页导入不含作息时传 false，避免抹掉用户自定义作息）
      * @return 最终生效的 scheduleId 以及合并时跳过的重复排课数
      */
     suspend fun importBundle(
         bundle: ScheduleBundle,
-        strategy: ImportStrategy
+        strategy: ImportStrategy,
+        replaceTimeSlots: Boolean = true
     ): Pair<Long, Int> {
         return database.withTransaction {
             val result = when (strategy) {
                 ImportStrategy.NEW_SCHEDULE -> {
                     dao.clearCurrentFlags()
+                    val slotsToInsert = bundle.timeSlots.ifEmpty {
+                        DefaultTimeSlots.standard12().take(bundle.schedule.maxNodesPerDay.coerceIn(1, 12))
+                    }
                     val newId = dao.insertSchedule(
                         ScheduleEntity(
                             name = bundle.schedule.name,
                             startDate = bundle.schedule.startDate,
                             totalWeeks = bundle.schedule.totalWeeks,
                             weekStartDay = bundle.schedule.weekStartDay,
-                            maxNodesPerDay = bundle.schedule.maxNodesPerDay,
+                            maxNodesPerDay = maxOf(bundle.schedule.maxNodesPerDay, slotsToInsert.size).coerceIn(1, 24),
                             isCurrent = true
                         )
                     )
                     dao.insertTimeSlots(
-                        bundle.timeSlots.map {
+                        slotsToInsert.map {
                             TimeSlotEntity(
                                 scheduleId = newId,
                                 node = it.node,
@@ -280,7 +285,8 @@ class ScheduleRepository(private val database: AppDatabase) {
                     )
                     insertCoursesWithSessions(newId, bundle.courses)
                     if (bundle.adjustments.isNotEmpty()) {
-                        dao.upsertAdjustments(bundle.adjustments.map { it.toEntity(newId) })
+                        // 导入调休必须归零主键，避免按原 id 覆盖/误删其他课表的调休记录
+                        dao.upsertAdjustments(bundle.adjustments.map { it.copy(id = 0L).toEntity(newId) })
                     }
                     newId to 0
                 }
@@ -288,11 +294,12 @@ class ScheduleRepository(private val database: AppDatabase) {
                 ImportStrategy.REPLACE_CURRENT -> {
                     val current = dao.getCurrentScheduleDetails()
                     if (current == null) {
-                        return@withTransaction importBundle(bundle, ImportStrategy.NEW_SCHEDULE)
+                        return@withTransaction importBundle(bundle, ImportStrategy.NEW_SCHEDULE, replaceTimeSlots)
                     }
                     val targetId = current.schedule.id
                     dao.deleteCoursesBySchedule(targetId)
-                    if (bundle.timeSlots.isNotEmpty()) {
+                    val shouldReplaceSlots = replaceTimeSlots && bundle.timeSlots.isNotEmpty()
+                    if (shouldReplaceSlots) {
                         dao.deleteTimeSlotsBySchedule(targetId)
                         dao.insertTimeSlots(
                             bundle.timeSlots.map {
@@ -305,10 +312,24 @@ class ScheduleRepository(private val database: AppDatabase) {
                             }
                         )
                     }
+                    val effectiveMaxNodes = if (shouldReplaceSlots) {
+                        maxOf(bundle.schedule.maxNodesPerDay, bundle.timeSlots.size).coerceIn(1, 24)
+                    } else {
+                        maxOf(current.schedule.maxNodesPerDay, current.timeSlots.size, bundle.schedule.maxNodesPerDay).coerceIn(1, 24)
+                    }
+                    // 同步更新学期开学日、总周数、周起始日与每日节数，避免覆盖导入后学期配置仍停留在旧值
+                    dao.updateSchedule(
+                        current.schedule.copy(
+                            startDate = bundle.schedule.startDate.ifBlank { current.schedule.startDate },
+                            totalWeeks = bundle.schedule.totalWeeks.coerceIn(1, 30),
+                            weekStartDay = if (bundle.schedule.weekStartDay == 7) 7 else 1,
+                            maxNodesPerDay = effectiveMaxNodes
+                        )
+                    )
                     insertCoursesWithSessions(targetId, bundle.courses)
                     dao.deleteAdjustmentsBySchedule(targetId)
                     if (bundle.adjustments.isNotEmpty()) {
-                        dao.upsertAdjustments(bundle.adjustments.map { it.toEntity(targetId) })
+                        dao.upsertAdjustments(bundle.adjustments.map { it.copy(id = 0L).toEntity(targetId) })
                     }
                     targetId to 0
                 }
@@ -316,14 +337,17 @@ class ScheduleRepository(private val database: AppDatabase) {
                 ImportStrategy.MERGE_CURRENT -> {
                     val current = dao.getCurrentScheduleDetails()
                     if (current == null) {
-                        return@withTransaction importBundle(bundle, ImportStrategy.NEW_SCHEDULE)
+                        return@withTransaction importBundle(bundle, ImportStrategy.NEW_SCHEDULE, replaceTimeSlots)
                     }
                     val targetId = current.schedule.id
                     val existingBundle = current.toDomain()
                     val existingFingerprints = existingBundle.courses
                         .flatMap { c -> c.sessions.map { s -> ScheduleValidator.sessionFingerprint(c.name, s) } }
                         .toMutableSet()
-                    val existingCourseByName = current.courses.associateBy { it.course.name.trim() }
+                    // 使用可变映射表，防止同一次导入包含多条同名课程时重复新建多门同名课
+                    val existingCourseIdByName = current.courses
+                        .associate { it.course.name.trim() to it.course.id }
+                        .toMutableMap()
 
                     var skipped = 0
                     for (incoming in bundle.courses) {
@@ -335,30 +359,32 @@ class ScheduleRepository(private val database: AppDatabase) {
                         }
                         if (freshSessions.isEmpty()) continue
 
-                        val matched = existingCourseByName[incoming.name.trim()]
-                        if (matched != null) {
-                            dao.insertSessions(freshSessions.map { it.toEntity(matched.course.id) })
+                        val cleanName = incoming.name.trim()
+                        val matchedCourseId = existingCourseIdByName[cleanName]
+                        if (matchedCourseId != null) {
+                            dao.insertSessions(freshSessions.map { it.toEntity(matchedCourseId) })
                         } else {
                             val newCourseId = dao.insertCourse(
                                 CourseEntity(
                                     scheduleId = targetId,
                                     courseUid = incoming.courseId.ifBlank { UUID.randomUUID().toString() },
-                                    name = incoming.name.trim(),
+                                    name = cleanName,
                                     defaultTeacher = incoming.teacher.trim(),
                                     colorHex = incoming.colorHex,
                                     credit = incoming.credit,
                                     note = incoming.note.trim()
                                 )
                             )
+                            existingCourseIdByName[cleanName] = newCourseId
                             dao.insertSessions(freshSessions.map { it.toEntity(newCourseId) })
                         }
                     }
-                    // 合并缺失日期的调休规则（保留已有同日规则）
+                    // 合并缺失日期的调休规则（保留已有同日规则，且强制归零主键）
                     if (bundle.adjustments.isNotEmpty()) {
                         val existingAdjDates = existingBundle.adjustments.map { it.date.trim() }.toSet()
                         val freshAdjustments = bundle.adjustments
                             .filterNot { it.date.trim() in existingAdjDates }
-                            .map { it.toEntity(targetId) }
+                            .map { it.copy(id = 0L).toEntity(targetId) }
                         if (freshAdjustments.isNotEmpty()) {
                             dao.upsertAdjustments(freshAdjustments)
                         }

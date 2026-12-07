@@ -2,7 +2,6 @@ package io.github.openschedule.core.model
 
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 
 /** 排课数据来源标记 */
 @Serializable
@@ -242,11 +241,14 @@ object WeekUtils {
         return "${segments.joinToString(",")}周"
     }
 
-    /** 根据开学第一周周一日期计算指定日期属于第几周（最小返回 1） */
-    fun currentWeekIndex(startDateStr: String, today: LocalDate = LocalDate.now(), totalWeeks: Int = 20): Int {
-        val start = runCatching { LocalDate.parse(startDateStr) }.getOrNull() ?: return 1
-        val days = ChronoUnit.DAYS.between(start, today)
-        val week = (days / 7L).toInt() + 1
-        return week.coerceIn(1, totalWeeks.coerceAtLeast(1))
+    /** 根据开学日期与周起始日计算指定日期属于第几周（用于周课表页码定位，自动夹逼到 1..totalWeeks） */
+    fun currentWeekIndex(
+        startDateStr: String,
+        today: LocalDate = LocalDate.now(),
+        totalWeeks: Int = 20,
+        weekStartDay: Int = 1
+    ): Int {
+        val raw = ScheduleDateResolver.rawWeekIndex(startDateStr, today, weekStartDay) ?: return 1
+        return raw.coerceIn(1, totalWeeks.coerceAtLeast(1))
     }
 }

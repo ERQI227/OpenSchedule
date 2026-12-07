@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.openschedule"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "0.5.4"
+        versionCode = 37
+        versionName = "0.5.5"
     }
 
     splits {
@@ -36,6 +36,8 @@ android {
 
     packaging {
         jniLibs {
+            // 压缩 libonnxruntime.so 等原生库，arm64 包立减约 10 MB，纯离线体验不变
+            useLegacyPackaging = true
             // 真机仅保留 ARM 双架构，避免 universal 包被模拟器 x86/x86_64 库撑大近一倍
             excludes += listOf("lib/x86/**", "lib/x86_64/**")
         }
@@ -97,7 +99,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.navigation.compose)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

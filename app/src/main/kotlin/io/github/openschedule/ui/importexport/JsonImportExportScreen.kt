@@ -22,7 +22,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -31,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.openschedule.core.model.ImportStrategy
 import io.github.openschedule.core.model.IssueSeverity
+import io.github.openschedule.data.SafeStreamReader
 import io.github.openschedule.importexport.IcsExporter
 import io.github.openschedule.importexport.ImportPreviewResult
 import io.github.openschedule.ui.schedule.ScheduleImageExporter
@@ -51,21 +56,25 @@ fun JsonImportExportScreen(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val openJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.onSuccess { content ->
-                if (!content.isNullOrBlank()) {
-                    onParseJson(content)
-                } else {
-                    onShowMessage("所选文件内容为空")
+            scope.launch {
+                val readResult = withContext(Dispatchers.IO) {
+                    SafeStreamReader.readUtf8WithLimit(context, uri)
                 }
-            }.onFailure {
-                onShowMessage("读取文件失败：${it.message}")
+                readResult.onSuccess { content ->
+                    if (content.isNotBlank()) {
+                        onParseJson(content)
+                    } else {
+                        onShowMessage("所选文件内容为空")
+                    }
+                }.onFailure {
+                    onShowMessage("读取文件失败：${it.message}")
+                }
             }
         }
     }
@@ -74,11 +83,16 @@ fun JsonImportExportScreen(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         if (uri != null) {
-            val payload = onBuildNativeExport() ?: return@rememberLauncherForActivityResult
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
-            }.onSuccess { onShowMessage("已导出标准备份 JSON") }
-                .onFailure { onShowMessage("导出失败：${it.message}") }
+            scope.launch {
+                val payload = withContext(Dispatchers.Default) { onBuildNativeExport() }
+                    ?: return@launch
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
+                    }
+                }.onSuccess { onShowMessage("已导出标准备份 JSON") }
+                    .onFailure { onShowMessage("导出失败：${it.message}") }
+            }
         }
     }
 
@@ -86,11 +100,16 @@ fun JsonImportExportScreen(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         if (uri != null) {
-            val payload = onBuildShiGuangExport() ?: return@rememberLauncherForActivityResult
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
-            }.onSuccess { onShowMessage("已导出拾光课程表兼容 JSON") }
-                .onFailure { onShowMessage("导出失败：${it.message}") }
+            scope.launch {
+                val payload = withContext(Dispatchers.Default) { onBuildShiGuangExport() }
+                    ?: return@launch
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
+                    }
+                }.onSuccess { onShowMessage("已导出拾光课程表兼容 JSON") }
+                    .onFailure { onShowMessage("导出失败：${it.message}") }
+            }
         }
     }
 
@@ -98,11 +117,16 @@ fun JsonImportExportScreen(
         contract = ActivityResultContracts.CreateDocument("text/calendar")
     ) { uri: Uri? ->
         if (uri != null) {
-            val result = onBuildIcsExport() ?: return@rememberLauncherForActivityResult
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(result.content) }
-            }.onSuccess { onShowMessage("已导出 .ics 日历文件（含 ${result.eventCount} 节课程）") }
-                .onFailure { onShowMessage("导出 .ics 失败：${it.message}") }
+            scope.launch {
+                val result = withContext(Dispatchers.Default) { onBuildIcsExport() }
+                    ?: return@launch
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(result.content) }
+                    }
+                }.onSuccess { onShowMessage("已导出 .ics 日历文件（含 ${result.eventCount} 节课程）") }
+                    .onFailure { onShowMessage("导出 .ics 失败：${it.message}") }
+            }
         }
     }
 
@@ -293,16 +317,21 @@ fun JsonImportExportScreen(
             OutlinedButton(
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    val result = onBuildIcsExport()
-                    if (result == null || result.eventCount == 0) {
-                        onShowMessage("当前课表暂无可导出的课程日程")
-                    } else {
-                        ScheduleImageExporter.shareIcsFile(
-                            context = context,
-                            content = result.content,
-                            fileName = "openschedule_calendar.ics"
-                        ).onFailure {
-                            onShowMessage("调起系统分享失败：${it.message}")
+                    scope.launch {
+                        val result = withContext(Dispatchers.Default) { onBuildIcsExport() }
+                        if (result == null || result.eventCount == 0) {
+                            onShowMessage("当前课表暂无可导出的课程日程")
+                        } else {
+                            val shareRes = withContext(Dispatchers.IO) {
+                                ScheduleImageExporter.shareIcsFile(
+                                    context = context,
+                                    content = result.content,
+                                    fileName = "openschedule_calendar.ics"
+                                )
+                            }
+                            shareRes.onFailure {
+                                onShowMessage("调起系统分享失败：${it.message}")
+                            }
                         }
                     }
                 }

@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import io.github.openschedule.core.model.AdjustmentType
 import io.github.openschedule.core.model.CampusItem
 import io.github.openschedule.core.model.ScheduleBundle
@@ -84,7 +85,7 @@ class CourseReminderScheduler(private val context: Context) {
         }
     }
 
-    /** 按最新课表与提醒配置重排未来 7 天内的全部本地提醒，并同步维护小组件课间刷新点，返回已安排的提醒数量 */
+    /** 按最新课表与提醒配置重排未来 7 天内的全部本地提醒，并维护小组件课间刷新点与每日保底续排，返回已安排的提醒数量 */
     fun reschedule(bundle: ScheduleBundle?, settings: ReminderSettings): Int {
         cancelAll()
         if (bundle == null) return 0
@@ -95,12 +96,21 @@ class CourseReminderScheduler(private val context: Context) {
         val anyEnabled = settings.enabled || settings.morningSummaryEnabled || settings.eveningPreviewEnabled
         if (!anyEnabled) return 0
 
+        // 每日凌晨保底续排闹钟：即便连续 7 天以上无课（寒暑假/国庆/空周），复课前也会自动续上，永不断档
+        scheduleDailyRescheduleGuard()
+
         CourseReminderReceiver.ensureChannels(context)
         val sorted = buildPlannedReminders(bundle, settings).take(MAX_SCHEDULED_ALARMS)
         sorted.forEachIndexed { index, item ->
             val requestCode = BASE_REQUEST_CODE + index
+            val stableNotificationId = computeStableNotificationId(
+                namespace = 1,
+                triggerMillis = item.triggerMillis,
+                key = "${item.kind.name}|${item.title}"
+            )
             val pendingIntent = buildPendingIntent(
                 requestCode = requestCode,
+                notificationId = stableNotificationId,
                 title = item.title,
                 content = item.content,
                 alertStyle = settings.alertStyle
@@ -108,6 +118,43 @@ class CourseReminderScheduler(private val context: Context) {
             scheduleExactOrInexact(item.triggerMillis, pendingIntent)
         }
         return sorted.size
+    }
+
+    /** 安排每日凌晨 02:30 保底续排闹钟（静默刷新未来 7 天课前与待办提醒，不弹任何通知） */
+    private fun scheduleDailyRescheduleGuard() {
+        cancelDailyRescheduleGuard()
+        val now = LocalDateTime.now()
+        val todayGuard = LocalDateTime.of(now.toLocalDate(), LocalTime.of(2, 30))
+        val nextGuard = if (todayGuard.isAfter(now.plusMinutes(1))) {
+            todayGuard
+        } else {
+            todayGuard.plusDays(1)
+        }
+        val triggerMillis = nextGuard.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val intent = Intent(context, CourseReminderReceiver::class.java).apply {
+            putExtra(CourseReminderReceiver.EXTRA_DAILY_RESCHEDULE_ONLY, true)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            DAILY_RESCHEDULE_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleExactOrInexact(triggerMillis, pi)
+    }
+
+    fun cancelDailyRescheduleGuard() {
+        val intent = Intent(context, CourseReminderReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(
+            context,
+            DAILY_RESCHEDULE_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager.cancel(pi)
+            pi.cancel()
+        }
     }
 
     /** 安排下一次桌面小组件课间切换 / 跨零点静默刷新（仅在桌面存在小组件时生效，绝不弹通知） */
@@ -164,6 +211,7 @@ class CourseReminderScheduler(private val context: Context) {
 
     fun cancelAll() {
         cancelWidgetRefresh()
+        cancelDailyRescheduleGuard()
         for (index in 0 until MAX_SCHEDULED_ALARMS) {
             val requestCode = BASE_REQUEST_CODE + index
             val intent = Intent(context, CourseReminderReceiver::class.java)
@@ -204,7 +252,6 @@ class CourseReminderScheduler(private val context: Context) {
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
         val zone = ZoneId.systemDefault()
-        val slotByNode = bundle.timeSlots.associateBy { it.node }
         val planned = mutableListOf<PlannedReminder>()
 
         data class DaySessionInfo(
@@ -316,8 +363,16 @@ class CourseReminderScheduler(private val context: Context) {
         return planned.sortedBy { it.triggerMillis }
     }
 
+    /** 为每条提醒生成稳定且不易碰撞的通知 ID，避免多条未读提醒互相覆盖 */
+    private fun computeStableNotificationId(namespace: Int, triggerMillis: Long, key: String): Int {
+        val minuteBucket = (triggerMillis / 60_000L).toInt()
+        val hash = (namespace * 31 + minuteBucket) * 31 + key.hashCode()
+        return 60000 + (hash and 0x0FFFFFFF)
+    }
+
     private fun buildPendingIntent(
         requestCode: Int,
+        notificationId: Int,
         title: String,
         content: String,
         alertStyle: ReminderAlertStyle
@@ -325,7 +380,7 @@ class CourseReminderScheduler(private val context: Context) {
         val intent = Intent(context, CourseReminderReceiver::class.java).apply {
             putExtra(CourseReminderReceiver.EXTRA_TITLE, title)
             putExtra(CourseReminderReceiver.EXTRA_CONTENT, content)
-            putExtra(CourseReminderReceiver.EXTRA_NOTIFICATION_ID, requestCode)
+            putExtra(CourseReminderReceiver.EXTRA_NOTIFICATION_ID, notificationId)
             putExtra(CourseReminderReceiver.EXTRA_ALERT_STYLE, alertStyle.name)
         }
         return PendingIntent.getBroadcast(
@@ -344,8 +399,13 @@ class CourseReminderScheduler(private val context: Context) {
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
             }
-        }.onFailure {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+        }.onFailure { err ->
+            Log.w(TAG, "Exact alarm scheduling failed, falling back to inexact alarm", err)
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }.onFailure { fallbackErr ->
+                Log.e(TAG, "Inexact alarm fallback also failed", fallbackErr)
+            }
         }
     }
 
@@ -379,6 +439,11 @@ class CourseReminderScheduler(private val context: Context) {
 
         upcoming.forEachIndexed { index, (item, dueMillis, triggerMillis) ->
             val requestCode = TODO_BASE_REQUEST_CODE + index
+            val stableNotificationId = computeStableNotificationId(
+                namespace = 2,
+                triggerMillis = triggerMillis,
+                key = "${item.id}|${item.title}"
+            )
             val dueText = LocalDateTime.ofInstant(Instant.ofEpochMilli(dueMillis), zone).format(dueFmt)
             val prefix = if (item.courseName.isNotBlank()) "【${item.courseName}】" else ""
             val beforeLabel = formatBeforeMinutes(item.remindBeforeMinutes)
@@ -386,6 +451,7 @@ class CourseReminderScheduler(private val context: Context) {
             val content = "距离截止还剩 $beforeLabel（截止时间：$dueText）"
             val pendingIntent = buildPendingIntent(
                 requestCode = requestCode,
+                notificationId = stableNotificationId,
                 title = title,
                 content = content,
                 alertStyle = alertStyle
@@ -419,9 +485,11 @@ class CourseReminderScheduler(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "CourseReminderScheduler"
         private const val BASE_REQUEST_CODE = 50000
         private const val MAX_SCHEDULED_ALARMS = 56
         private const val TEST_NOTIFICATION_ID = 49999
+        private const val DAILY_RESCHEDULE_REQUEST_CODE = 50998
         private const val WIDGET_REFRESH_REQUEST_CODE = 50999
         private const val TODO_BASE_REQUEST_CODE = 52000
         private const val MAX_TODO_ALARMS = 40

@@ -3,6 +3,7 @@ package io.github.openschedule.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import io.github.openschedule.OpenScheduleApplication
 import io.github.openschedule.widget.ScheduleWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
@@ -35,8 +36,8 @@ class ReminderBootReceiver : BroadcastReceiver() {
                     alertStyle = settings.alertStyle,
                     masterEnabled = settings.masterNotificationEnabled
                 )
-            } catch (_: Throwable) {
-                // 静默兜底，防止异常影响系统广播队列
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to reschedule reminders on broadcast: $action", e)
             } finally {
                 pendingResult.finish()
             }
@@ -44,12 +45,16 @@ class ReminderBootReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private const val TAG = "ReminderBootReceiver"
+        private const val ACTION_EXACT_ALARM_PERMISSION_CHANGED =
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+
         private val SUPPORTED_ACTIONS = setOf(
             Intent.ACTION_BOOT_COMPLETED,
-            Intent.ACTION_LOCKED_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED
+            Intent.ACTION_TIMEZONE_CHANGED,
+            ACTION_EXACT_ALARM_PERMISSION_CHANGED
         )
     }
 }

@@ -14,7 +14,9 @@ data class ResolvedScheduleDay(
     /** 短徽标（如「休」「补周一」），用于周课表表头和长图 */
     val badgeLabel: String?,
     /** 完整提示文案（如「国庆放假 · 当日停课」），用于今日课表与横幅 */
-    val detailLabel: String?
+    val detailLabel: String?,
+    /** 是否超出本学期起止周范围（如寒暑假或开学前，且当日无调休补课） */
+    val isOutOfTerm: Boolean = false
 )
 
 /** 解析后的单条当日生效课程（已结合调休、节次时间与自定义时间） */
@@ -36,29 +38,39 @@ data class ResolvedCourseSession(
  */
 object ScheduleDateResolver {
 
-    /** 计算指定学期第 [week] 周中，星期 [dayOfWeek]（1=周一..7=周日）对应的自然日 */
-    fun dateForWeekAndDay(schedule: ScheduleConfig, week: Int, dayOfWeek: Int): LocalDate? {
-        val start = runCatching { LocalDate.parse(schedule.startDate) }.getOrNull() ?: return null
-        val startDow = start.dayOfWeek.value // 1..7
-        // 开学第一周的周一基准日期
-        val week1Monday = start.minusDays((startDow - 1).toLong())
-        val safeWeek = week.coerceAtLeast(1)
-        val safeDow = dayOfWeek.coerceIn(1, 7)
-        val offsetDays = if (schedule.weekStartDay == 7 && safeDow == 7) {
-            // 若以周日为每周第一天，周日处于该周最前一天（比周一早 1 天）
-            (safeWeek - 1L) * 7L - 1L
+    /**
+     * 计算第 1 周的第 1 天基准日期（严格与 weekStartDay 对齐）：
+     * - weekStartDay == 1（周一）：返回开学日所在周的周一；
+     * - weekStartDay == 7（周日）：返回开学日所在周的周日（周一之前 1 天，周日当天偏移 0）。
+     */
+    fun week1StartDate(startDateStr: String, weekStartDay: Int = 1): LocalDate? {
+        val start = runCatching { LocalDate.parse(startDateStr) }.getOrNull() ?: return null
+        val startDow = start.dayOfWeek.value // 1=周一..7=周日
+        return if (weekStartDay == 7) {
+            val daysSinceSunday = startDow % 7 // 周日=0, 周一=1, ..., 周六=6
+            start.minusDays(daysSinceSunday.toLong())
         } else {
-            (safeWeek - 1L) * 7L + (safeDow - 1L)
+            start.minusDays((startDow - 1).toLong())
         }
-        return week1Monday.plusDays(offsetDays)
     }
 
-    /** 计算某自然日在当前学期中的原始周次（未夹逼，便于判断是否在学期范围内） */
-    fun rawWeekIndex(startDateStr: String, date: LocalDate): Int? {
-        val start = runCatching { LocalDate.parse(startDateStr) }.getOrNull() ?: return null
-        val startDow = start.dayOfWeek.value
-        val week1Monday = start.minusDays((startDow - 1).toLong())
-        val days = ChronoUnit.DAYS.between(week1Monday, date)
+    /** 计算指定学期第 [week] 周中，星期 [dayOfWeek]（1=周一..7=周日）对应的自然日 */
+    fun dateForWeekAndDay(schedule: ScheduleConfig, week: Int, dayOfWeek: Int): LocalDate? {
+        val week1Start = week1StartDate(schedule.startDate, schedule.weekStartDay) ?: return null
+        val safeWeek = week.coerceAtLeast(1)
+        val safeDow = dayOfWeek.coerceIn(1, 7)
+        val offsetInWeek = if (schedule.weekStartDay == 7) {
+            (safeDow % 7).toLong() // 周日=0, 周一=1..周六=6
+        } else {
+            (safeDow - 1).toLong() // 周一=0..周日=6
+        }
+        return week1Start.plusDays((safeWeek - 1L) * 7L + offsetInWeek)
+    }
+
+    /** 计算某自然日在当前学期中的原始周次（未夹逼，支持判断开学前 <=0 与假期 >totalWeeks） */
+    fun rawWeekIndex(startDateStr: String, date: LocalDate, weekStartDay: Int = 1): Int? {
+        val week1Start = week1StartDate(startDateStr, weekStartDay) ?: return null
+        val days = ChronoUnit.DAYS.between(week1Start, date)
         return Math.floorDiv(days, 7L).toInt() + 1
     }
 
@@ -66,11 +78,10 @@ object ScheduleDateResolver {
     fun resolveDay(bundle: ScheduleBundle, date: LocalDate): ResolvedScheduleDay {
         val dateStr = date.toString()
         val adjustment = bundle.adjustments.firstOrNull { it.date == dateStr }
-        val normalWeek = WeekUtils.currentWeekIndex(
-            startDateStr = bundle.schedule.startDate,
-            today = date,
-            totalWeeks = bundle.schedule.totalWeeks
-        )
+        val totalWeeks = bundle.schedule.totalWeeks.coerceAtLeast(1)
+        val weekStartDay = bundle.schedule.weekStartDay
+        val rawNormalWeek = rawWeekIndex(bundle.schedule.startDate, date, weekStartDay) ?: 1
+        val normalOutOfTerm = rawNormalWeek !in 1..totalWeeks
         val normalDow = date.dayOfWeek.value
 
         if (adjustment == null) {
@@ -78,10 +89,11 @@ object ScheduleDateResolver {
                 date = date,
                 isHoliday = false,
                 adjustment = null,
-                effectiveWeek = normalWeek,
+                effectiveWeek = rawNormalWeek,
                 effectiveDayOfWeek = normalDow,
                 badgeLabel = null,
-                detailLabel = null
+                detailLabel = null,
+                isOutOfTerm = normalOutOfTerm
             )
         }
 
@@ -92,10 +104,11 @@ object ScheduleDateResolver {
                     date = date,
                     isHoliday = true,
                     adjustment = adjustment,
-                    effectiveWeek = normalWeek,
+                    effectiveWeek = rawNormalWeek,
                     effectiveDayOfWeek = normalDow,
                     badgeLabel = "休",
-                    detailLabel = "$notePrefix · 当日停课"
+                    detailLabel = "$notePrefix · 当日停课",
+                    isOutOfTerm = normalOutOfTerm
                 )
             }
 
@@ -104,14 +117,11 @@ object ScheduleDateResolver {
                     ?.takeIf { it.isNotBlank() }
                     ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
                 val effectiveWeek = if (parsedSource != null) {
-                    WeekUtils.currentWeekIndex(
-                        startDateStr = bundle.schedule.startDate,
-                        today = parsedSource,
-                        totalWeeks = bundle.schedule.totalWeeks
-                    )
+                    rawWeekIndex(bundle.schedule.startDate, parsedSource, weekStartDay) ?: rawNormalWeek
                 } else {
-                    normalWeek
+                    rawNormalWeek
                 }
+                val effectiveOutOfTerm = effectiveWeek !in 1..totalWeeks
                 val effectiveDow = parsedSource?.dayOfWeek?.value
                     ?: adjustment.sourceDayOfWeek?.coerceIn(1, 7)
                     ?: normalDow
@@ -130,7 +140,8 @@ object ScheduleDateResolver {
                     effectiveWeek = effectiveWeek,
                     effectiveDayOfWeek = effectiveDow,
                     badgeLabel = "补$shortDow",
-                    detailLabel = "$notePrefix · 改上${sourceDesc}课程"
+                    detailLabel = "$notePrefix · 改上${sourceDesc}课程",
+                    isOutOfTerm = effectiveOutOfTerm
                 )
             }
         }
@@ -144,6 +155,7 @@ object ScheduleDateResolver {
     ): List<ResolvedCourseSession> {
         val resolved = resolveDay(bundle, date)
         if (resolved.isHoliday) return emptyList()
+        if (respectCurrentWeek && resolved.isOutOfTerm) return emptyList()
 
         val slotByNode = bundle.timeSlots.associateBy { it.node }
         val result = mutableListOf<ResolvedCourseSession>()

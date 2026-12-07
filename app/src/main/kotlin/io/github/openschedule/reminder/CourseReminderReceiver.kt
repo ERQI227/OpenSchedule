@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -33,7 +34,33 @@ class CourseReminderReceiver : BroadcastReceiver() {
                 try {
                     val bundle = app.repository.getCurrentScheduleBundleOnce()
                     app.reminderScheduler.scheduleNextWidgetRefresh(bundle)
-                } catch (_: Throwable) {
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to reschedule widget refresh", e)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
+        val dailyRescheduleOnly = intent.getBooleanExtra(EXTRA_DAILY_RESCHEDULE_ONLY, false)
+        if (dailyRescheduleOnly) {
+            ScheduleWidgetUpdater.refreshAll(context)
+            val app = context.applicationContext as? OpenScheduleApplication ?: return
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val settings = app.appPreferences.reminderSettings.value
+                    val bundle = app.repository.getCurrentScheduleBundleOnce()
+                    app.reminderScheduler.reschedule(bundle, settings)
+                    val todoItems = app.repository.getActiveRemindableCampusItemsOnce()
+                    app.reminderScheduler.rescheduleTodoReminders(
+                        items = todoItems,
+                        alertStyle = settings.alertStyle,
+                        masterEnabled = settings.masterNotificationEnabled
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to run daily guard reschedule", e)
                 } finally {
                     pendingResult.finish()
                 }
@@ -57,30 +84,13 @@ class CourseReminderReceiver : BroadcastReceiver() {
             alertStyle = style
         )
 
-        // 每次提醒触发后自动后台滚动续排未来 7 天并刷新桌面小组件状态（如切换“上课中 / 下一节”）
+        // 仅刷新桌面小组件，不再在单条提醒到达时立即 cancelAll() 重排，避免同刻/Doze 合并窗口内的其他闹钟被误杀；
+        // 未来 7 天滚动续排由每日凌晨 02:30 保底续排闹钟 + 设置/数据变更 + 系统广播稳定接管。
         ScheduleWidgetUpdater.refreshAll(context)
-        val app = context.applicationContext as? OpenScheduleApplication ?: return
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val settings = app.appPreferences.reminderSettings.value
-                val bundle = app.repository.getCurrentScheduleBundleOnce()
-                app.reminderScheduler.reschedule(bundle, settings)
-                val todoItems = app.repository.getActiveRemindableCampusItemsOnce()
-                app.reminderScheduler.rescheduleTodoReminders(
-                    items = todoItems,
-                    alertStyle = settings.alertStyle,
-                    masterEnabled = settings.masterNotificationEnabled
-                )
-            } catch (_: Throwable) {
-                // 静默忽略续排异常，不影响通知送达
-            } finally {
-                pendingResult.finish()
-            }
-        }
     }
 
     companion object {
+        private const val TAG = "CourseReminderReceiver"
         const val CHANNEL_SOUND_VIBRATE = "course_reminder_sound_vibrate"
         const val CHANNEL_VIBRATE_ONLY = "course_reminder_vibrate_only"
         const val CHANNEL_SILENT = "course_reminder_silent"
@@ -90,6 +100,7 @@ class CourseReminderReceiver : BroadcastReceiver() {
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_ALERT_STYLE = "extra_alert_style"
         const val EXTRA_WIDGET_REFRESH_ONLY = "extra_widget_refresh_only"
+        const val EXTRA_DAILY_RESCHEDULE_ONLY = "extra_daily_reschedule_only"
 
         fun channelIdFor(style: ReminderAlertStyle): String = when (style) {
             ReminderAlertStyle.SOUND_AND_VIBRATE -> CHANNEL_SOUND_VIBRATE

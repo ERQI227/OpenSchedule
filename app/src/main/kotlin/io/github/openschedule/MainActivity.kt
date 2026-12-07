@@ -1,7 +1,6 @@
 package io.github.openschedule
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
@@ -52,6 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.openschedule.core.model.ScheduleBundle
+import io.github.openschedule.data.SafeStreamReader
 import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.ui.MainViewModel
 import io.github.openschedule.ui.mine.ImportExportTab
@@ -89,7 +89,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handleIncomingShareIntent(intent)
+        // 仅在首次创建时处理外部启动 Intent，避免旋转屏幕或切换深浅色重建时重复触发导入/识别
+        if (savedInstanceState == null) {
+            handleIncomingShareIntent(intent)
+        }
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -138,6 +141,20 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
+
+        // 1. 系统选中文字右键菜单「提取到简时待办」（ACTION_PROCESS_TEXT）
+        if (intent.action == Intent.ACTION_PROCESS_TEXT) {
+            val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim().orEmpty()
+            if (selectedText.isNotBlank()) {
+                pendingRoute = IncomingRouteRequest(
+                    id = System.nanoTime(),
+                    tabIndex = 2
+                )
+                viewModel.setPendingNoticeText(selectedText)
+            }
+            return
+        }
+
         if (intent.action != Intent.ACTION_SEND) return
         val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -146,9 +163,43 @@ class MainActivity : ComponentActivity() {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
         val mime = intent.type.orEmpty()
+
+        // 2. 其他应用分享纯文本通知（无文件流时）：若像 JSON 课表则进 JSON 导入，否则直达待办智能提取
+        if (uri == null && mime.startsWith("text/")) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            if (sharedText.isNotBlank()) {
+                val looksLikeScheduleJson =
+                    (sharedText.startsWith("{") || sharedText.startsWith("[")) &&
+                        (sharedText.contains("\"schemaVersion\"") || sharedText.contains("\"courseName\"") || sharedText.contains("\"courses\""))
+                if (looksLikeScheduleJson) {
+                    pendingRoute = IncomingRouteRequest(
+                        id = System.nanoTime(),
+                        tabIndex = 3,
+                        mineSubPage = MineSubPage.IMPORT_EXPORT,
+                        importExportTab = ImportExportTab.JSON
+                    )
+                    viewModel.parseJsonForPreview(sharedText)
+                } else {
+                    pendingRoute = IncomingRouteRequest(
+                        id = System.nanoTime(),
+                        tabIndex = 2
+                    )
+                    viewModel.setPendingNoticeText(sharedText)
+                }
+            }
+            return
+        }
+
         if (uri != null && mime.startsWith("image/")) {
             lifecycleScope.launch {
-                val bitmap = withContext(Dispatchers.IO) { decodeSampledBitmap(uri, maxSide = 2400) }
+                val bitmap = withContext(Dispatchers.IO) {
+                    SafeStreamReader.decodeSampledBitmap(
+                        context = this@MainActivity,
+                        uri = uri,
+                        maxSidePx = 2400,
+                        requireContentScheme = true
+                    )
+                }
                 if (bitmap != null) {
                     pendingRoute = IncomingRouteRequest(
                         id = System.nanoTime(),
@@ -157,42 +208,37 @@ class MainActivity : ComponentActivity() {
                         importExportTab = ImportExportTab.OCR
                     )
                     viewModel.runOcrOnBitmap(bitmap)
+                } else {
+                    viewModel.showToast("无法读取分享的图片，请重试或从相册选择")
                 }
             }
         } else if (uri != null && (mime.contains("json") || mime.startsWith("text/"))) {
             lifecycleScope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    runCatching {
-                        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                    }.getOrNull()
-                }
-                if (!text.isNullOrBlank()) {
-                    pendingRoute = IncomingRouteRequest(
-                        id = System.nanoTime(),
-                        tabIndex = 3,
-                        mineSubPage = MineSubPage.IMPORT_EXPORT,
-                        importExportTab = ImportExportTab.JSON
+                val readResult = withContext(Dispatchers.IO) {
+                    SafeStreamReader.readUtf8WithLimit(
+                        context = this@MainActivity,
+                        uri = uri,
+                        requireContentScheme = true
                     )
-                    viewModel.parseJsonForPreview(text)
+                }
+                readResult.onSuccess { text ->
+                    if (text.isNotBlank()) {
+                        pendingRoute = IncomingRouteRequest(
+                            id = System.nanoTime(),
+                            tabIndex = 3,
+                            mineSubPage = MineSubPage.IMPORT_EXPORT,
+                            importExportTab = ImportExportTab.JSON
+                        )
+                        viewModel.parseJsonForPreview(text)
+                    } else {
+                        viewModel.showToast("分享的文件内容为空")
+                    }
+                }.onFailure { err ->
+                    viewModel.showToast("无法读取分享的文件：${err.message ?: "权限不足或体积过大"}")
                 }
             }
         }
     }
-
-    /** 异步安全降采样解码外部分享图片，防止超大原图导致主线程卡顿或 OOM */
-    private fun decodeSampledBitmap(uri: Uri, maxSide: Int): android.graphics.Bitmap? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        val rawMax = maxOf(bounds.outWidth, bounds.outHeight)
-        var sampleSize = 1
-        if (rawMax > maxSide) {
-            while (rawMax / (sampleSize * 2) >= maxSide) {
-                sampleSize *= 2
-            }
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-    }.getOrNull()
 
     companion object {
         const val EXTRA_TARGET_TAB = "extra_target_tab"
@@ -231,6 +277,7 @@ private fun OpenScheduleRoot(
     val importStrategy by viewModel.selectedImportStrategy.collectAsStateWithLifecycle()
     val ocrState by viewModel.ocrState.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val pendingNoticeText by viewModel.pendingNoticeText.collectAsStateWithLifecycle()
 
     LaunchedEffect(pendingRoute?.id) {
         pendingRoute?.let { req ->
@@ -309,6 +356,8 @@ private fun OpenScheduleRoot(
                 2 -> TodoHubScreen(
                     bundle = currentBundle,
                     items = campusItems,
+                    pendingNoticeText = pendingNoticeText,
+                    onConsumePendingNoticeText = viewModel::consumePendingNoticeText,
                     onSaveItem = viewModel::saveCampusItem,
                     onToggleComplete = viewModel::toggleCampusItemCompleted,
                     onDeleteItem = viewModel::deleteCampusItem,

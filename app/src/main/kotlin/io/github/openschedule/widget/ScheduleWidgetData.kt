@@ -134,12 +134,20 @@ internal object ScheduleWidgetData {
             )
         }
 
-        val currentWeek = WeekUtils.currentWeekIndex(
-            startDateStr = bundle.schedule.startDate,
-            today = nowDate,
-            totalWeeks = bundle.schedule.totalWeeks
-        )
-        val weekLabel = "第${currentWeek}周"
+        fun weekLabelFor(date: LocalDate): String {
+            val raw = ScheduleDateResolver.rawWeekIndex(
+                bundle.schedule.startDate,
+                date,
+                bundle.schedule.weekStartDay
+            ) ?: 1
+            val total = bundle.schedule.totalWeeks.coerceAtLeast(1)
+            return when {
+                raw < 1 -> "未开学"
+                raw > total -> "假期"
+                else -> "第${raw}周"
+            }
+        }
+        val weekLabel = weekLabelFor(nowDate)
 
         // 1. 先检查今天正在上或待上的课
         val todayItems = collectCoursesForDate(bundle, nowDate, nowDate, nowTime)
@@ -178,7 +186,7 @@ internal object ScheduleWidgetData {
             }.joinToString(" · ")
             return NextClassSnapshot(
                 badgeText = dayTag,
-                weekLabel = weekLabel,
+                weekLabel = weekLabelFor(futureDate),
                 courseName = first.courseName,
                 timeLine = first.timeSummary,
                 locationLine = locLine.ifBlank { "教室未填写" },

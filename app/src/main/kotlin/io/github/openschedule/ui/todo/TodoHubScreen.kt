@@ -67,6 +67,8 @@ import kotlinx.coroutines.delay
 fun TodoHubScreen(
     bundle: ScheduleBundle?,
     items: List<CampusItem>,
+    pendingNoticeText: String? = null,
+    onConsumePendingNoticeText: () -> Unit = {},
     onSaveItem: (CampusItem) -> Unit,
     onToggleComplete: (Long, Boolean) -> Unit,
     onDeleteItem: (Long) -> Unit,
@@ -79,8 +81,19 @@ fun TodoHubScreen(
     var showCompletedSection by rememberSaveable { mutableStateOf(false) }
 
     var showSmartPasteDialog by remember { mutableStateOf(false) }
+    var smartPasteInitialText by remember { mutableStateOf("") }
     var editingItem by remember { mutableStateOf<CampusItem?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+
+    // 接收来自系统选中文字（ACTION_PROCESS_TEXT）或外部分享的通知文本，直接弹出智能提取框预填解析
+    LaunchedEffect(pendingNoticeText) {
+        val incoming = pendingNoticeText?.trim().orEmpty()
+        if (incoming.isNotBlank()) {
+            smartPasteInitialText = incoming
+            showSmartPasteDialog = true
+            onConsumePendingNoticeText()
+        }
+    }
 
     // 每 30 秒自动刷新倒计时文本
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -413,11 +426,16 @@ fun TodoHubScreen(
     if (showSmartPasteDialog) {
         SmartPasteNoticeDialog(
             courses = courses,
-            onDismiss = { showSmartPasteDialog = false },
+            initialRawText = smartPasteInitialText,
+            onDismiss = {
+                showSmartPasteDialog = false
+                smartPasteInitialText = ""
+            },
             onSave = { item ->
                 onSaveItem(item)
                 selectedCategory = item.category
                 showSmartPasteDialog = false
+                smartPasteInitialText = ""
             },
             onShowMessage = onShowMessage
         )

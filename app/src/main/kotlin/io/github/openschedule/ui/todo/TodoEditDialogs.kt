@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,12 +87,13 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun SmartPasteNoticeDialog(
     courses: List<Course>,
+    initialRawText: String = "",
     onDismiss: () -> Unit,
     onSave: (CampusItem) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var rawText by remember { mutableStateOf("") }
+    var rawText by remember(initialRawText) { mutableStateOf(initialRawText.take(10_000)) }
     var category by remember { mutableStateOf(CampusItemCategory.TODO) }
     var courseName by remember { mutableStateOf("") }
     var colorHex by remember { mutableStateOf("#FFCC99") }
@@ -110,6 +112,14 @@ internal fun SmartPasteNoticeDialog(
         location = draft.locationHint.orEmpty()
         dueAtMillis = draft.dueAtMillis
         parsedOnce = input.isNotBlank()
+    }
+
+    LaunchedEffect(initialRawText) {
+        val preset = initialRawText.trim().take(10_000)
+        if (preset.isNotBlank()) {
+            rawText = preset
+            applySmartParse(preset)
+        }
     }
 
     AlertDialog(
@@ -139,7 +149,7 @@ internal fun SmartPasteNoticeDialog(
                     TextButton(
                         onClick = {
                             val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clipText = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            val clipText = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().take(10_000)
                             if (clipText.isBlank()) {
                                 onShowMessage("剪贴板里还没有文本内容")
                             } else {

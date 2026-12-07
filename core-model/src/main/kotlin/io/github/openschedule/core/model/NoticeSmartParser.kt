@@ -407,24 +407,34 @@ object NoticeSmartParser {
                 }
             }
 
-            // 2. 月日：12月10日 / 12-10 / 12/10
-            val mdRegex = Regex("(?<!\\d)(\\d{1,2})\\s*(?:月|[-/])\\s*(\\d{1,2})[日号]?(?!\\d)")
-            mdRegex.find(target)?.let { m ->
+            // 2. 月日：12月10日 / 12-10 / 12/10（严格排除「3-4节」「1-16周」「1-2章」等非日期区间）
+            val mdRegex = Regex(
+                "(?<!\\d)(?<![:：])(\\d{1,2})\\s*(?:月|[-/])\\s*(\\d{1,2})(?:[日号])?(?![\\d:：节周章讲次楼室班人分秒点时个天年座])"
+            )
+            for (m in mdRegex.findAll(target)) {
                 val mo = m.groupValues[1].toInt()
                 val d = m.groupValues[2].toInt()
-                if (mo in 1..12 && d in 1..31) {
-                    var year = now.year
-                    var candidate = runCatching { LocalDate.of(year, mo, d) }.getOrNull()
-                    if (candidate != null && candidate.isBefore(now.toLocalDate().minusMonths(6))) {
-                        year += 1
-                        candidate = runCatching { LocalDate.of(year, mo, d) }.getOrNull()
-                    }
-                    if (candidate != null) {
-                        val tail = target.substring(m.range.last + 1).take(24)
-                        val ctx = target.substring(m.range.first).take(64)
-                        val time = parseTimeWithActionPriority(ctx, tail) ?: LocalTime.of(23, 59)
-                        return LocalDateTime.of(candidate, time)
-                    }
+                if (mo !in 1..12 || d !in 1..31) continue
+                // 若使用 - 或 / 连接且无「月/日/号」字样，排除明显像时间或节次前缀（例如前面紧邻「第」）
+                val matchedText = m.value
+                val hasDateUnit = matchedText.contains('月') || matchedText.contains('日') || matchedText.contains('号')
+                val prevChar = if (m.range.first > 0) target[m.range.first - 1] else null
+                if (!hasDateUnit && prevChar == '第') continue
+
+                // 兼容非闰年解析 2月29日：向后查找最近一个有效年份（最多 +4 年）
+                var candidate: LocalDate? = null
+                val threshold = now.toLocalDate().minusMonths(6)
+                for (yearOffset in 0..4) {
+                    val tryDate = runCatching { LocalDate.of(now.year + yearOffset, mo, d) }.getOrNull() ?: continue
+                    if (yearOffset == 0 && tryDate.isBefore(threshold)) continue
+                    candidate = tryDate
+                    break
+                }
+                if (candidate != null) {
+                    val tail = target.substring(m.range.last + 1).take(24)
+                    val ctx = target.substring(m.range.first).take(64)
+                    val time = parseTimeWithActionPriority(ctx, tail) ?: LocalTime.of(23, 59)
+                    return LocalDateTime.of(candidate, time)
                 }
             }
 

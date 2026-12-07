@@ -60,8 +60,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -103,7 +105,7 @@ fun WeekScheduleScreen(
 ) {
     var editingCourse by remember { mutableStateOf<Course?>(null) }
     var overlappingSheetItems by remember { mutableStateOf<List<OverlappingCourseItem>?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var addDefaultColorHex by remember { mutableStateOf<String?>(null) }
     var showScheduleMenu by remember { mutableStateOf(false) }
     var showWeekPickerDialog by remember { mutableStateOf(false) }
 
@@ -122,14 +124,16 @@ fun WeekScheduleScreen(
         initialPage = (selectedWeek - 1).coerceIn(0, totalWeeks - 1),
         pageCount = { totalWeeks }
     )
-    // 手滑翻页实时同步选中的周次
+    val latestSelectedWeek by rememberUpdatedState(selectedWeek)
+    val latestOnSelectWeek by rememberUpdatedState(onSelectWeek)
+    // 手滑翻页实时同步选中的周次（使用 rememberUpdatedState 避免闭包捕获过时的初始周次）
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { page ->
                 val targetWeek = page + 1
-                if (targetWeek != selectedWeek) {
-                    onSelectWeek(targetWeek)
+                if (targetWeek != latestSelectedWeek) {
+                    latestOnSelectWeek(targetWeek)
                 }
             }
     }
@@ -142,10 +146,14 @@ fun WeekScheduleScreen(
     }
 
     val displayWeek = pagerState.currentPage + 1
-    val gridScrollState = rememberScrollState()
-    val showTopHeader by remember { derivedStateOf { gridScrollState.value < 24 } }
+    var activePageScrollOffset by remember { mutableIntStateOf(0) }
+    val showTopHeader by remember { derivedStateOf { activePageScrollOffset < 24 } }
     val actualCurrentWeek = remember(bundle.schedule) {
-        WeekUtils.currentWeekIndex(bundle.schedule.startDate, totalWeeks = totalWeeks)
+        WeekUtils.currentWeekIndex(
+            startDateStr = bundle.schedule.startDate,
+            totalWeeks = totalWeeks,
+            weekStartDay = bundle.schedule.weekStartDay
+        )
     }
 
     // 根据「是否显示周末」与「每周起始日」动态计算星期列顺序
@@ -247,7 +255,11 @@ fun WeekScheduleScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { showAddDialog = true }) {
+                    IconButton(onClick = {
+                        // 在点击事件中一次性分配推荐色，杜绝组合期副作用导致重组覆盖用户手选颜色
+                        val used = bundle.courses.map { it.colorHex.uppercase() }.toMutableSet()
+                        addDefaultColorHex = CoursePalette.pickDistinct(used)
+                    }) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "添加课程",
@@ -290,8 +302,20 @@ fun WeekScheduleScreen(
                 modifier = Modifier.fillMaxSize()
             ) { pageIndex ->
                 val pageWeek = pageIndex + 1
-                val weekStartDate = remember(baseStartDate, pageWeek) {
-                    baseStartDate.plusWeeks((pageWeek - 1).toLong())
+                val pageScrollState = rememberScrollState()
+                val isCurrentPage = pagerState.currentPage == pageIndex
+                LaunchedEffect(isCurrentPage, pageScrollState) {
+                    if (isCurrentPage) {
+                        snapshotFlow { pageScrollState.value }
+                            .collect { activePageScrollOffset = it }
+                    }
+                }
+                val weekStartDate = remember(bundle.schedule, pageWeek) {
+                    ScheduleDateResolver.dateForWeekAndDay(
+                        schedule = bundle.schedule,
+                        week = pageWeek,
+                        dayOfWeek = bundle.schedule.weekStartDay
+                    ) ?: baseStartDate.plusWeeks((pageWeek - 1).toLong())
                 }
                 val activeEntries = remember(bundle, pageWeek) {
                     bundle.courses.flatMap { course ->
@@ -388,11 +412,11 @@ fun WeekScheduleScreen(
                         }
                     }
 
-                    // 周网格主体（拉长格子高度，共享纵向滚动位置与顶栏自动折叠）
+                    // 周网格主体（每页独立 ScrollState，仅同步当前活动页的滚动偏移控制顶栏折叠）
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(gridScrollState)
+                            .verticalScroll(pageScrollState)
                     ) {
                         Row(modifier = Modifier.fillMaxWidth()) {
                             // 左侧节次与作息时间列
@@ -850,19 +874,16 @@ fun WeekScheduleScreen(
         )
     }
 
-    if (showAddDialog) {
-        val usedColors = remember(bundle) {
-            bundle?.courses.orEmpty().map { it.colorHex.uppercase() }.toMutableSet()
-        }
+    addDefaultColorHex?.let { initialColor ->
         CourseEditFullScreenDialog(
             initial = null,
-            defaultColorHex = CoursePalette.pickDistinct(usedColors),
-            totalWeeks = bundle?.schedule?.totalWeeks ?: 20,
-            maxNodes = bundle?.schedule?.maxNodesPerDay ?: 12,
-            onDismiss = { showAddDialog = false },
+            defaultColorHex = initialColor,
+            totalWeeks = bundle.schedule.totalWeeks,
+            maxNodes = bundle.schedule.maxNodesPerDay,
+            onDismiss = { addDefaultColorHex = null },
             onSave = {
                 onSaveCourse(it)
-                showAddDialog = false
+                addDefaultColorHex = null
             },
             onDelete = null
         )

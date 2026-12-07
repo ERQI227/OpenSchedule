@@ -1,9 +1,10 @@
 package io.github.openschedule.ui.ocr
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import io.github.openschedule.data.SafeStreamReader
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -59,7 +60,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,6 +116,7 @@ fun OcrProofreadScreen(
     onCommitDrafts: (ImportStrategy, String?, String?, Int?) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showImagePreview by remember { mutableStateOf(true) }
     var showCreateScheduleDialog by remember { mutableStateOf(false) }
     var editingDraft by remember { mutableStateOf<ParsedSessionDraft?>(null) }
@@ -119,12 +125,16 @@ fun OcrProofreadScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            val bitmap = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-            }.getOrNull()
-            if (bitmap != null) {
-                showImagePreview = true
-                onRunOcr(bitmap)
+            scope.launch {
+                val bitmap = withContext(Dispatchers.IO) {
+                    SafeStreamReader.decodeSampledBitmap(context, uri, maxSidePx = 2400)
+                }
+                if (bitmap != null) {
+                    showImagePreview = true
+                    onRunOcr(bitmap)
+                } else {
+                    Toast.makeText(context, "图片解码失败或格式不受支持，请重试", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -152,6 +162,7 @@ fun OcrProofreadScreen(
             Spacer(modifier = Modifier.width(8.dp))
             Button(
                 onClick = { imagePicker.launch("image/*") },
+                enabled = !state.isRecognizing,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 modifier = Modifier.height(36.dp)
             ) {

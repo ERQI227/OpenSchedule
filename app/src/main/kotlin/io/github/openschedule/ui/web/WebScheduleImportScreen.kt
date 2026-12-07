@@ -36,7 +36,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.openschedule.data.SafeStreamReader
 
 /**
  * 教务网页直导入口页：
@@ -56,15 +61,23 @@ fun WebScheduleImportScreen(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var urlInput by remember { mutableStateOf("") }
 
     val webImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val rawJson = result.data?.getStringExtra(WebScheduleImportActivity.EXTRA_DOM_JSON).orEmpty()
-            if (rawJson.isNotBlank()) {
-                onExtractedDomJson(rawJson)
+            val data = result.data
+            val tempPath = data?.getStringExtra(WebScheduleImportActivity.EXTRA_DOM_JSON_PATH)
+            val fallbackJson = data?.getStringExtra(WebScheduleImportActivity.EXTRA_DOM_JSON).orEmpty()
+            scope.launch {
+                val rawJson = withContext(Dispatchers.IO) {
+                    WebScheduleImportActivity.readAndDeleteTempPayload(context, tempPath) ?: fallbackJson
+                }
+                if (rawJson.isNotBlank()) {
+                    onExtractedDomJson(rawJson)
+                }
             }
         }
     }
@@ -73,15 +86,25 @@ fun WebScheduleImportScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val html = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.getOrNull()
-            if (!html.isNullOrBlank()) {
-                webImportLauncher.launch(
-                    WebScheduleImportActivity.createIntent(context, localHtml = html)
-                )
-            } else {
-                onShowMessage("无法读取所选 HTML 文件")
+            scope.launch {
+                val readResult = withContext(Dispatchers.IO) {
+                    SafeStreamReader.readUtf8WithLimit(context, uri)
+                }
+                val html = readResult.getOrNull()
+                if (!html.isNullOrBlank()) {
+                    val tempPath = withContext(Dispatchers.IO) {
+                        WebScheduleImportActivity.writeTempPayload(context, "local_input.html", html)
+                    }
+                    if (tempPath != null) {
+                        webImportLauncher.launch(
+                            WebScheduleImportActivity.createIntent(context, localHtmlFilePath = tempPath)
+                        )
+                    } else {
+                        onShowMessage("无法缓存所选网页文件，请重试")
+                    }
+                } else {
+                    onShowMessage(readResult.exceptionOrNull()?.message ?: "无法读取所选 HTML 文件")
+                }
             }
         }
     }

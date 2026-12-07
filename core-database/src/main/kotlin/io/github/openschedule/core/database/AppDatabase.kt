@@ -104,6 +104,8 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "open_schedule.db"
                 )
+                    // 显式使用 TRUNCATE 日志模式，确保 Android Auto Backup 拷贝单文件 open_schedule.db 时数据完整一致、不因漏掉 -wal 而丢数或损坏
+                    .setJournalMode(JournalMode.TRUNCATE)
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }

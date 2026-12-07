@@ -211,6 +211,29 @@ class NoticeSmartParserTest {
     }
 
     @Test
+    fun `does not misparse section range or week range as month-day date`() {
+        // 2026-12-01 是周二，本周三是 2026-12-02；不能把「3-4节」「1-16周」误判成 3月4日 或 1月16日
+        val text = "【调课通知】高等数学A 本周三3-4节停课，1-16周其余时间正常上课。"
+        val draft = NoticeSmartParser.parse(text, knownCourses, fixedNow, zone)
+
+        assertEquals(CampusItemCategory.SCHEDULE_CHANGE, draft.category)
+        assertNotNull(draft.dueAtMillis)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        assertEquals(LocalDateTime.of(2026, 12, 2, 23, 59), parsedDt)
+    }
+
+    @Test
+    fun `parses Feb 29 correctly across non-leap year to next leap year`() {
+        val text = "请于2月29日 18:00前提交创新项目结题材料。"
+        val draft = NoticeSmartParser.parse(text, knownCourses, fixedNow, zone)
+
+        assertNotNull(draft.dueAtMillis)
+        val parsedDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(draft.dueAtMillis!!), zone)
+        // 2026、2027 均为平年，应顺延至 2028 年闰年 2 月 29 日
+        assertEquals(LocalDateTime.of(2028, 2, 29, 18, 0), parsedDt)
+    }
+
+    @Test
     fun `handles blank input safely`() {
         val draft = NoticeSmartParser.parse("   \n  ", knownCourses, fixedNow, zone)
         assertEquals("", draft.title)

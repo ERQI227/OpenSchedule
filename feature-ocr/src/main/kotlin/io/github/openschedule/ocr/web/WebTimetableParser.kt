@@ -93,7 +93,11 @@ object WebTimetableParser {
             }
 
             function parseSectionFromRowHeader(txt, fallbackRowIdx, isBigSection) {
-              var s = (txt || '').replace(/\s+/g, '');
+              // 先剥离行头附带的上课时刻段（如 08:05-09:40 / 08：05~09：40），避免将 05-09 误判为第 5~9 节
+              var s = (txt || '')
+                .replace(/\d{1,2}\s*[:：]\s*\d{2}\s*[-~～—至到]\s*\d{1,2}\s*[:：]\s*\d{2}/g, '')
+                .replace(/\d{1,2}\s*[:：]\s*\d{2}/g, '')
+                .replace(/\s+/g, '');
               var range = s.match(/(\d{1,2})\s*[-~～]\s*(\d{1,2})/);
               if (range) {
                 var a = parseInt(range[1], 10), b = parseInt(range[2], 10);

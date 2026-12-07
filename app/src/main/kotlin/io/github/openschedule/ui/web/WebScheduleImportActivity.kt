@@ -43,6 +43,7 @@ import androidx.core.view.WindowInsetsCompat
 import io.github.openschedule.OpenScheduleApplication
 import io.github.openschedule.data.ThemeMode
 import io.github.openschedule.ocr.web.WebTimetableParser
+import java.io.File
 
 /**
  * 100% 纯原生 Android View 教务系统浏览器 Activity（不挂载 Compose AndroidComposeView）：
@@ -56,16 +57,51 @@ class WebScheduleImportActivity : ComponentActivity() {
     companion object {
         const val EXTRA_INITIAL_URL = "extra_initial_url"
         const val EXTRA_LOCAL_HTML = "extra_local_html"
+        const val EXTRA_LOCAL_HTML_PATH = "extra_local_html_path"
         const val EXTRA_DOM_JSON = "extra_dom_json"
+        const val EXTRA_DOM_JSON_PATH = "extra_dom_json_path"
 
+        private const val CACHE_DIR_NAME = "web_import"
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
-        fun createIntent(context: Context, initialUrl: String? = null, localHtml: String? = null): Intent =
-            Intent(context, WebScheduleImportActivity::class.java).apply {
-                if (!initialUrl.isNullOrBlank()) putExtra(EXTRA_INITIAL_URL, initialUrl)
-                if (!localHtml.isNullOrBlank()) putExtra(EXTRA_LOCAL_HTML, localHtml)
+        fun createIntent(
+            context: Context,
+            initialUrl: String? = null,
+            localHtml: String? = null,
+            localHtmlFilePath: String? = null
+        ): Intent = Intent(context, WebScheduleImportActivity::class.java).apply {
+            if (!initialUrl.isNullOrBlank()) putExtra(EXTRA_INITIAL_URL, initialUrl)
+            if (!localHtmlFilePath.isNullOrBlank()) {
+                putExtra(EXTRA_LOCAL_HTML_PATH, localHtmlFilePath)
+            } else if (!localHtml.isNullOrBlank()) {
+                // 仅当短文本时才直接走 Extra；超长文本请先调用 writeTempPayload 传路径以防 Binder 1MB 崩溃
+                putExtra(EXTRA_LOCAL_HTML, localHtml)
             }
+        }
+
+        /** 将大段 HTML / DOM JSON 写入应用私有缓存文件，避免通过 Intent Extra 触发 TransactionTooLargeException */
+        fun writeTempPayload(context: Context, fileName: String, content: String): String? = runCatching {
+            val dir = File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
+            val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val file = File(dir, safeName)
+            file.writeText(content, Charsets.UTF_8)
+            file.absolutePath
+        }.getOrNull()
+
+        /** 安全读取并删除由 writeTempPayload 写入的临时缓存文件（仅限本应用 cacheDir/web_import 目录内） */
+        fun readAndDeleteTempPayload(context: Context, path: String?): String? {
+            if (path.isNullOrBlank()) return null
+            return runCatching {
+                val allowedDir = File(context.cacheDir, CACHE_DIR_NAME).canonicalFile
+                val target = File(path).canonicalFile
+                if (!target.path.startsWith(allowedDir.path + File.separator)) return null
+                if (!target.exists() || target.length() > 5L * 1024L * 1024L) return null
+                val text = target.readText(Charsets.UTF_8)
+                target.delete()
+                text
+            }.getOrNull()
+        }
     }
 
     private lateinit var webView: WebView
@@ -455,8 +491,9 @@ class WebScheduleImportActivity : ComponentActivity() {
 
         setContentView(root)
 
-        // 加载初始网址或本地 HTML
-        val localHtml = intent.getStringExtra(EXTRA_LOCAL_HTML)
+        // 加载初始网址或本地 HTML（优先从安全缓存文件读取，避免 Binder TransactionTooLargeException）
+        val localHtmlFromFile = readAndDeleteTempPayload(this, intent.getStringExtra(EXTRA_LOCAL_HTML_PATH))
+        val localHtml = localHtmlFromFile ?: intent.getStringExtra(EXTRA_LOCAL_HTML)
         val initialUrl = intent.getStringExtra(EXTRA_INITIAL_URL)
         when {
             !localHtml.isNullOrBlank() -> {
@@ -495,7 +532,16 @@ class WebScheduleImportActivity : ComponentActivity() {
         webView.evaluateJavascript(WebTimetableParser.DOM_EXTRACTION_JS) { rawJson ->
             extractBtn.isEnabled = true
             extractBtn.text = "一键提取当前页课表"
-            val resultIntent = Intent().putExtra(EXTRA_DOM_JSON, rawJson ?: "")
+            val payload = rawJson ?: ""
+            // 大段 DOM JSON 走私有缓存文件回传，彻底避免 Intent Binder 1MB 上限崩溃
+            val resultIntent = Intent().apply {
+                val tempPath = writeTempPayload(this@WebScheduleImportActivity, "dom_result.json", payload)
+                if (tempPath != null) {
+                    putExtra(EXTRA_DOM_JSON_PATH, tempPath)
+                } else {
+                    putExtra(EXTRA_DOM_JSON, payload)
+                }
+            }
             setResult(RESULT_OK, resultIntent)
             finish()
         }

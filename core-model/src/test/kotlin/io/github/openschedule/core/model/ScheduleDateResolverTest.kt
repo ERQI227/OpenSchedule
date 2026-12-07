@@ -138,4 +138,47 @@ class ScheduleDateResolverTest {
         assertTrue(noonRange.first in 4..5)
         assertTrue(noonRange.last in noonRange.first..12)
     }
+
+    @Test
+    fun `out of term dates before semester or during vacation produce no classes`() {
+        val bundle = buildBundle(emptyList())
+        // 开学前一天 2026-09-06（周日）与开学前一周周一 2026-08-31
+        val dayBeforeStart = LocalDate.of(2026, 9, 6)
+        val weekBeforeStart = LocalDate.of(2026, 8, 31)
+        // 寒假第 22 周周一 2027-02-01（总周数 20 周）
+        val vacationMonday = LocalDate.of(2027, 2, 1)
+
+        assertTrue(ScheduleDateResolver.resolveDay(bundle, dayBeforeStart).isOutOfTerm)
+        assertTrue(ScheduleDateResolver.resolveDay(bundle, weekBeforeStart).isOutOfTerm)
+        assertTrue(ScheduleDateResolver.resolveDay(bundle, vacationMonday).isOutOfTerm)
+
+        assertTrue(ScheduleDateResolver.activeSessionsForDate(bundle, dayBeforeStart).isEmpty())
+        assertTrue(ScheduleDateResolver.activeSessionsForDate(bundle, weekBeforeStart).isEmpty())
+        assertTrue(ScheduleDateResolver.activeSessionsForDate(bundle, vacationMonday).isEmpty())
+    }
+
+    @Test
+    fun `sunday week start keeps dateForWeekAndDay and rawWeekIndex strictly aligned`() {
+        // 开学日设为周日 2026-09-06（当用户按周日起始校准开学日时的真实形态）
+        val sundayConfig = ScheduleConfig(
+            id = 2L,
+            name = "周日起始测试",
+            startDate = "2026-09-06",
+            totalWeeks = 20,
+            weekStartDay = 7
+        )
+        // 第 1 周周日应为 2026-09-06，第 1 周周一应为 2026-09-07，第 2 周周日应为 2026-09-13
+        val w1Sun = ScheduleDateResolver.dateForWeekAndDay(sundayConfig, week = 1, dayOfWeek = 7)
+        val w1Mon = ScheduleDateResolver.dateForWeekAndDay(sundayConfig, week = 1, dayOfWeek = 1)
+        val w2Sun = ScheduleDateResolver.dateForWeekAndDay(sundayConfig, week = 2, dayOfWeek = 7)
+
+        assertEquals(LocalDate.of(2026, 9, 6), w1Sun)
+        assertEquals(LocalDate.of(2026, 9, 7), w1Mon)
+        assertEquals(LocalDate.of(2026, 9, 13), w2Sun)
+
+        assertEquals(1, ScheduleDateResolver.rawWeekIndex(sundayConfig.startDate, w1Sun!!, weekStartDay = 7))
+        assertEquals(1, ScheduleDateResolver.rawWeekIndex(sundayConfig.startDate, w1Mon!!, weekStartDay = 7))
+        assertEquals(2, ScheduleDateResolver.rawWeekIndex(sundayConfig.startDate, w2Sun!!, weekStartDay = 7))
+        assertEquals(2, WeekUtils.currentWeekIndex(sundayConfig.startDate, w2Sun, totalWeeks = 20, weekStartDay = 7))
+    }
 }
