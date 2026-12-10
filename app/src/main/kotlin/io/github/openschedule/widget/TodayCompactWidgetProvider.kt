@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import io.github.openschedule.MainActivity
 import io.github.openschedule.OpenScheduleApplication
@@ -74,10 +76,7 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                     WidgetThemeHelper.applyCardBackground(
                         views = views,
                         bgViewId = R.id.iv_widget_bg,
-                        palette = palette,
-                        widthPx = 260,
-                        heightPx = 260,
-                        cornerRadiusPx = 36f
+                        palette = palette
                     )
                     views.setTextViewText(R.id.tv_compact_date, dateTitle)
                     views.setTextColor(R.id.tv_compact_date, palette.textPrimary)
@@ -90,11 +89,14 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                         }
                     )
                     views.setTextColor(R.id.tv_compact_week, palette.badgeText)
-                    views.setInt(R.id.tv_compact_week, "setBackgroundResource", palette.badgeBgRes)
 
-                    if (feed.courses.isEmpty() && feed.todos.isEmpty()) {
+                    val isEmpty = feed.courses.isEmpty() && feed.todos.isEmpty()
+                    if (isEmpty) {
                         views.setTextViewText(R.id.tv_compact_empty_title, "今明均无课与待办")
                         views.setTextViewText(R.id.tv_compact_empty_sub, "好好休息或自主学习吧")
+                    } else {
+                        views.setTextViewText(R.id.tv_compact_empty_title, "")
+                        views.setTextViewText(R.id.tv_compact_empty_sub, "")
                     }
                     views.setTextColor(R.id.tv_compact_empty_title, palette.textPrimary)
                     views.setTextColor(R.id.tv_compact_empty_sub, palette.textSecondary)
@@ -122,26 +124,36 @@ class TodayCompactWidgetProvider : AppWidgetProvider() {
                     views.setOnClickPendingIntent(R.id.widget_compact_header, openAppPending)
                     views.setOnClickPendingIntent(R.id.layout_compact_empty, openAppPending)
                     views.setPendingIntentTemplate(R.id.lv_compact_courses, itemTemplatePending)
-                    views.setEmptyView(R.id.lv_compact_courses, R.id.layout_compact_empty)
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val rows = feed.courses.mapIndexed { idx, c ->
                             CompactWidgetRow.CourseRow(c, isTomorrowFirst = feed.isShowingTomorrow && idx == 0)
                         } + feed.todos.take(4).map { CompactWidgetRow.TodoRow(it) }
-                        val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
-                            .setHasStableIds(false)
-                            .setViewTypeCount(1)
-                        rows.forEachIndexed { idx, row ->
-                            itemsBuilder.addItem(idx.toLong(), buildCompactWidgetRowView(context, row))
+
+                        // 显式互斥控制列表与空态显隐，彻底杜绝 setEmptyView 导致空态叠在列表正中央
+                        if (rows.isEmpty()) {
+                            views.setViewVisibility(R.id.lv_compact_courses, View.GONE)
+                            views.setViewVisibility(R.id.layout_compact_empty, View.VISIBLE)
+                        } else {
+                            views.setViewVisibility(R.id.lv_compact_courses, View.VISIBLE)
+                            views.setViewVisibility(R.id.layout_compact_empty, View.GONE)
+                            val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
+                                .setHasStableIds(true)
+                                .setViewTypeCount(1)
+                            rows.forEachIndexed { idx, row ->
+                                val sig = "${d}|${palette.styleSignature}|$idx|$row".hashCode().toLong() and 0x7FFFFFFFL
+                                itemsBuilder.addItem((idx.toLong() shl 32) or sig, buildCompactWidgetRowView(context, row, palette))
+                            }
+                            views.setRemoteAdapter(R.id.lv_compact_courses, itemsBuilder.build())
                         }
-                        views.setRemoteAdapter(R.id.lv_compact_courses, itemsBuilder.build())
                         appWidgetManager.updateAppWidget(widgetId, views)
                     } else {
+                        views.setEmptyView(R.id.lv_compact_courses, R.id.layout_compact_empty)
                         bindLegacyCompactAdapter(context, appWidgetManager, widgetId, views)
                     }
                 }
-            } catch (_: Throwable) {
-                // 静默兜底
+            } catch (e: Exception) {
+                Log.e("TodayCompactWidget", "Failed to update today 2x2 widget", e)
             } finally {
                 pendingResult?.finish()
             }

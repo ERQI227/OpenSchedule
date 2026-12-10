@@ -2,11 +2,7 @@ package io.github.openschedule.widget
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
 import android.view.View
 import android.widget.RemoteViews
 import io.github.openschedule.OpenScheduleApplication
@@ -14,12 +10,10 @@ import io.github.openschedule.R
 import io.github.openschedule.data.WidgetAppearanceSettings
 import io.github.openschedule.data.WidgetStyleMode
 
-/** 桌面小组件解析后的完整视觉色板（统一服务于今日 4×2、今日 2×2 与下节课 2×2） */
+/** 桌面小组件解析后的完整视觉色板（100% 静态资源映射，0 反射、0 大 Bitmap，全桌面稳定兼容） */
 internal data class ResolvedWidgetPalette(
-    val bgRed: Int,
-    val bgGreen: Int,
-    val bgBlue: Int,
-    val bgAlpha: Int,
+    /** 0 表示 0% 全透明（直接隐藏背景 ImageView），非 0 为对应 10%..100% 静态圆角 shape 资源 */
+    val bgDrawableRes: Int,
     val isLightText: Boolean,
     val textPrimary: Int,
     val textSecondary: Int,
@@ -27,8 +21,10 @@ internal data class ResolvedWidgetPalette(
     val badgeText: Int,
     val statusActiveText: Int,
     val statusNextText: Int,
-    val itemBgRes: Int,
-    val badgeBgRes: Int
+    val todayItemLayoutRes: Int,
+    val compactItemLayoutRes: Int,
+    /** 样式指纹：用于拼接 RemoteCollectionItems 稳定 itemId，确保切透明度/配色时桌面强制重绘行项 */
+    val styleSignature: Int
 )
 
 internal object WidgetThemeHelper {
@@ -44,34 +40,63 @@ internal object WidgetThemeHelper {
             WidgetStyleMode.LIGHT, WidgetStyleMode.TRANSPARENT_DARK_TEXT -> false
             WidgetStyleMode.FOLLOW_SYSTEM -> sysNight
         }
-        val (r, g, b) = if (isLightText) Triple(15, 23, 42) else Triple(255, 255, 255)
         val alphaPct = settings.bgOpacityPercent.coerceIn(0, 100)
-        val bgAlpha = (alphaPct * 255 / 100).coerceIn(0, 255)
-        val isTransparentStyle = alphaPct <= 70 ||
+        // 四舍五入到 10% 档位（1..4 归 0%，5..14 归 10% ... 95..100 归 100%）
+        val bucket = ((alphaPct + 5) / 10) * 10
+
+        val bgDrawableRes = when {
+            bucket <= 0 -> 0
+            isLightText -> when (bucket) {
+                10 -> R.drawable.widget_bg_dark_10
+                20 -> R.drawable.widget_bg_dark_20
+                30 -> R.drawable.widget_bg_dark_30
+                40 -> R.drawable.widget_bg_dark_40
+                50 -> R.drawable.widget_bg_dark_50
+                60 -> R.drawable.widget_bg_dark_60
+                70 -> R.drawable.widget_bg_dark_70
+                80 -> R.drawable.widget_bg_dark_80
+                90 -> R.drawable.widget_bg_dark_90
+                else -> R.drawable.widget_bg_dark_100
+            }
+            else -> when (bucket) {
+                10 -> R.drawable.widget_bg_light_10
+                20 -> R.drawable.widget_bg_light_20
+                30 -> R.drawable.widget_bg_light_30
+                40 -> R.drawable.widget_bg_light_40
+                50 -> R.drawable.widget_bg_light_50
+                60 -> R.drawable.widget_bg_light_60
+                70 -> R.drawable.widget_bg_light_70
+                80 -> R.drawable.widget_bg_light_80
+                90 -> R.drawable.widget_bg_light_90
+                else -> R.drawable.widget_bg_light_100
+            }
+        }
+
+        val isTransparentStyle = bucket <= 70 ||
             settings.styleMode == WidgetStyleMode.TRANSPARENT_DARK_TEXT ||
             settings.styleMode == WidgetStyleMode.TRANSPARENT_LIGHT_TEXT
 
-        val itemBgRes = when {
-            alphaPct == 0 -> android.R.color.transparent
-            isTransparentStyle && isLightText -> R.drawable.widget_item_bg_glass_dark
-            isTransparentStyle && !isLightText -> R.drawable.widget_item_bg_glass_light
-            isLightText -> R.drawable.widget_item_bg_dark
-            else -> R.drawable.widget_item_bg
+        val todayItemLayoutRes = when {
+            bucket <= 0 -> R.layout.widget_today_course_item_clear
+            isTransparentStyle && isLightText -> R.layout.widget_today_course_item_glass_dark
+            isTransparentStyle && !isLightText -> R.layout.widget_today_course_item_glass_light
+            isLightText -> R.layout.widget_today_course_item_dark
+            else -> R.layout.widget_today_course_item
         }
 
-        val badgeBgRes = when {
-            alphaPct == 0 -> android.R.color.transparent
-            isTransparentStyle && isLightText -> R.drawable.widget_badge_bg_glass_dark
-            isTransparentStyle && !isLightText -> R.drawable.widget_badge_bg_glass_light
-            else -> R.drawable.widget_badge_bg
+        val compactItemLayoutRes = when {
+            bucket <= 0 -> R.layout.widget_today_compact_item_clear
+            isTransparentStyle && isLightText -> R.layout.widget_today_compact_item_glass_dark
+            isTransparentStyle && !isLightText -> R.layout.widget_today_compact_item_glass_light
+            isLightText -> R.layout.widget_today_compact_item_dark
+            else -> R.layout.widget_today_compact_item
         }
+
+        val signature = (if (isLightText) 1 else 0) * 1000 + bucket
 
         return if (isLightText) {
             ResolvedWidgetPalette(
-                bgRed = r,
-                bgGreen = g,
-                bgBlue = b,
-                bgAlpha = bgAlpha,
+                bgDrawableRes = bgDrawableRes,
                 isLightText = true,
                 textPrimary = Color.parseColor("#F8FAFC"),
                 textSecondary = Color.parseColor("#E2E8F0"),
@@ -79,15 +104,13 @@ internal object WidgetThemeHelper {
                 badgeText = Color.parseColor("#93C5FD"),
                 statusActiveText = Color.parseColor("#6EE7B7"),
                 statusNextText = Color.parseColor("#93C5FD"),
-                itemBgRes = itemBgRes,
-                badgeBgRes = badgeBgRes
+                todayItemLayoutRes = todayItemLayoutRes,
+                compactItemLayoutRes = compactItemLayoutRes,
+                styleSignature = signature
             )
         } else {
             ResolvedWidgetPalette(
-                bgRed = r,
-                bgGreen = g,
-                bgBlue = b,
-                bgAlpha = bgAlpha,
+                bgDrawableRes = bgDrawableRes,
                 isLightText = false,
                 textPrimary = Color.parseColor("#0F172A"),
                 textSecondary = Color.parseColor("#334155"),
@@ -95,72 +118,28 @@ internal object WidgetThemeHelper {
                 badgeText = Color.parseColor("#2563EB"),
                 statusActiveText = Color.parseColor("#059669"),
                 statusNextText = Color.parseColor("#2563EB"),
-                itemBgRes = itemBgRes,
-                badgeBgRes = badgeBgRes
+                todayItemLayoutRes = todayItemLayoutRes,
+                compactItemLayoutRes = compactItemLayoutRes,
+                styleSignature = signature
             )
         }
     }
 
     /**
-     * 为小组件底图渲染真实 ARGB 透明通道圆角背景：
-     * - 0% 全透明直接隐藏底图 View.GONE，100% 杜绝国产桌面忽略 setImageAlpha 的问题；
-     * - 1%~100% 通过 ARGB_8888 Bitmap 绘制精确透明圆角底片与柔和玻璃描边，全机型 Android 8~16 均稳定生效。
+     * 使用 RemoteViews 最原生且零 Binder 体积开销的官方方法设置透明/毛玻璃背景：
+     * - 0% 全透明直接隐藏底图（View.GONE）；
+     * - 10%~100% 通过 setImageViewResource 绑定对应静态透明圆角 shape，绝不触发 Bitmap 体积上限或反射拦截。
      */
     fun applyCardBackground(
         views: RemoteViews,
         bgViewId: Int,
-        palette: ResolvedWidgetPalette,
-        widthPx: Int = 360,
-        heightPx: Int = 220,
-        cornerRadiusPx: Float = 36f
+        palette: ResolvedWidgetPalette
     ) {
-        if (palette.bgAlpha <= 0) {
+        if (palette.bgDrawableRes == 0) {
             views.setViewVisibility(bgViewId, View.GONE)
-            return
+        } else {
+            views.setViewVisibility(bgViewId, View.VISIBLE)
+            views.setImageViewResource(bgViewId, palette.bgDrawableRes)
         }
-        views.setViewVisibility(bgViewId, View.VISIBLE)
-        val bmp = createRoundedBackgroundBitmap(
-            widthPx = widthPx,
-            heightPx = heightPx,
-            cornerRadiusPx = cornerRadiusPx,
-            fillColor = Color.argb(palette.bgAlpha, palette.bgRed, palette.bgGreen, palette.bgBlue),
-            strokeColor = if (palette.bgAlpha < 235) {
-                if (palette.isLightText) Color.argb(56, 255, 255, 255) else Color.argb(80, 255, 255, 255)
-            } else {
-                0
-            }
-        )
-        views.setImageViewBitmap(bgViewId, bmp)
-    }
-
-    private fun createRoundedBackgroundBitmap(
-        widthPx: Int,
-        heightPx: Int,
-        cornerRadiusPx: Float,
-        fillColor: Int,
-        strokeColor: Int
-    ): Bitmap {
-        val w = widthPx.coerceAtLeast(64)
-        val h = heightPx.coerceAtLeast(64)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val inset = if (strokeColor != 0) 1.5f else 0f
-        val rect = RectF(inset, inset, w - inset, h - inset)
-
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = fillColor
-        }
-        canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-
-        if (strokeColor != 0) {
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 2f
-                color = strokeColor
-            }
-            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, strokePaint)
-        }
-        return bmp
     }
 }

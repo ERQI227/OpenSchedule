@@ -28,10 +28,12 @@ internal sealed class CompactWidgetRow {
 
 private val compactTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
-internal fun buildCompactWidgetRowView(context: Context, row: CompactWidgetRow): RemoteViews {
-    val views = RemoteViews(context.packageName, R.layout.widget_today_compact_item)
-    val palette = WidgetThemeHelper.resolve(context)
-    views.setInt(R.id.widget_compact_item_root, "setBackgroundResource", palette.itemBgRes)
+internal fun buildCompactWidgetRowView(
+    context: Context,
+    row: CompactWidgetRow,
+    palette: ResolvedWidgetPalette = WidgetThemeHelper.resolve(context)
+): RemoteViews {
+    val views = RemoteViews(context.packageName, palette.compactItemLayoutRes)
     when (row) {
         is CompactWidgetRow.CourseRow -> {
             val item = row.item

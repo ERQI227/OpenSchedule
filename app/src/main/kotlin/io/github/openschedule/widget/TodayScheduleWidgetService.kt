@@ -26,10 +26,12 @@ internal sealed class TodayWidgetRow {
     data class TodoRow(val item: WidgetTodoItem) : TodayWidgetRow()
 }
 
-internal fun buildTodayScheduleRowView(context: Context, row: TodayWidgetRow): RemoteViews {
-    val views = RemoteViews(context.packageName, R.layout.widget_today_course_item)
-    val palette = WidgetThemeHelper.resolve(context)
-    views.setInt(R.id.widget_course_item_root, "setBackgroundResource", palette.itemBgRes)
+internal fun buildTodayScheduleRowView(
+    context: Context,
+    row: TodayWidgetRow,
+    palette: ResolvedWidgetPalette = WidgetThemeHelper.resolve(context)
+): RemoteViews {
+    val views = RemoteViews(context.packageName, palette.todayItemLayoutRes)
     when (row) {
         is TodayWidgetRow.CourseRow -> {
             val item = row.item

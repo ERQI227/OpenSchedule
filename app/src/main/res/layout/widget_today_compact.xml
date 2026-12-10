@@ -80,7 +80,7 @@
                 android:id="@+id/tv_compact_empty_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="今日无课"
+                android:text=""
                 android:textColor="@color/widget_text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -93,7 +93,7 @@
                 android:ellipsize="end"
                 android:gravity="center"
                 android:maxLines="2"
-                android:text="好好休息吧"
+                android:text=""
                 android:textColor="@color/widget_text_secondary"
                 android:textSize="10sp" />
         </LinearLayout>

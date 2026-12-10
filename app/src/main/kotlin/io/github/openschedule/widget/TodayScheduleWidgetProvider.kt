@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import io.github.openschedule.MainActivity
 import io.github.openschedule.OpenScheduleApplication
@@ -81,16 +83,12 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                     WidgetThemeHelper.applyCardBackground(
                         views = views,
                         bgViewId = R.id.iv_widget_bg,
-                        palette = palette,
-                        widthPx = 420,
-                        heightPx = 220,
-                        cornerRadiusPx = 34f
+                        palette = palette
                     )
                     views.setTextViewText(R.id.tv_widget_date, dateTitle)
                     views.setTextColor(R.id.tv_widget_date, palette.textPrimary)
                     views.setTextViewText(R.id.tv_widget_week, weekLabel)
                     views.setTextColor(R.id.tv_widget_week, palette.badgeText)
-                    views.setInt(R.id.tv_widget_week, "setBackgroundResource", palette.badgeBgRes)
                     val countSummary = buildList {
                         add(if (feed.courses.isEmpty()) "无课" else "共${feed.courses.size}节")
                         if (feed.todos.isNotEmpty()) add("${feed.todos.size}待办")
@@ -99,10 +97,13 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                     views.setTextColor(R.id.tv_widget_count, palette.textMuted)
                     views.setTextColor(R.id.btn_widget_refresh, palette.badgeText)
 
-                    // 空态文案（今明两日均无课且无待办）
-                    if (feed.courses.isEmpty() && feed.todos.isEmpty()) {
+                    val isEmpty = feed.courses.isEmpty() && feed.todos.isEmpty()
+                    if (isEmpty) {
                         views.setTextViewText(R.id.tv_widget_empty_title, "今明两天均无课程与待办")
                         views.setTextViewText(R.id.tv_widget_empty_sub, "好好休息或自主学习吧")
+                    } else {
+                        views.setTextViewText(R.id.tv_widget_empty_title, "")
+                        views.setTextViewText(R.id.tv_widget_empty_sub, "")
                     }
                     views.setTextColor(R.id.tv_widget_empty_title, palette.textPrimary)
                     views.setTextColor(R.id.tv_widget_empty_sub, palette.textSecondary)
@@ -131,7 +132,6 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                     views.setOnClickPendingIntent(R.id.widget_today_header, openAppPending)
                     views.setOnClickPendingIntent(R.id.layout_widget_empty, openAppPending)
                     views.setPendingIntentTemplate(R.id.lv_widget_courses, itemTemplatePending)
-                    views.setEmptyView(R.id.lv_widget_courses, R.id.layout_widget_empty)
 
                     // 右上角「刷新」按钮点击立即刷新
                     val refreshIntent = Intent(context, TodayScheduleWidgetProvider::class.java).apply {
@@ -149,20 +149,31 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
                         val rows = feed.courses.mapIndexed { idx, c ->
                             TodayWidgetRow.CourseRow(c, isTomorrowFirst = feed.isShowingTomorrow && idx == 0)
                         } + feed.todos.take(5).map { TodayWidgetRow.TodoRow(it) }
-                        val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
-                            .setHasStableIds(false)
-                            .setViewTypeCount(1)
-                        rows.forEachIndexed { idx, row ->
-                            itemsBuilder.addItem(idx.toLong(), buildTodayScheduleRowView(context, row))
+
+                        // 显式互斥控制列表与空态显隐，彻底杜绝 setEmptyView 在国产桌面上与列表重叠
+                        if (rows.isEmpty()) {
+                            views.setViewVisibility(R.id.lv_widget_courses, View.GONE)
+                            views.setViewVisibility(R.id.layout_widget_empty, View.VISIBLE)
+                        } else {
+                            views.setViewVisibility(R.id.lv_widget_courses, View.VISIBLE)
+                            views.setViewVisibility(R.id.layout_widget_empty, View.GONE)
+                            val itemsBuilder = RemoteViews.RemoteCollectionItems.Builder()
+                                .setHasStableIds(true)
+                                .setViewTypeCount(1)
+                            rows.forEachIndexed { idx, row ->
+                                val sig = "${d}|${palette.styleSignature}|$idx|$row".hashCode().toLong() and 0x7FFFFFFFL
+                                itemsBuilder.addItem((idx.toLong() shl 32) or sig, buildTodayScheduleRowView(context, row, palette))
+                            }
+                            views.setRemoteAdapter(R.id.lv_widget_courses, itemsBuilder.build())
                         }
-                        views.setRemoteAdapter(R.id.lv_widget_courses, itemsBuilder.build())
                         appWidgetManager.updateAppWidget(widgetId, views)
                     } else {
+                        views.setEmptyView(R.id.lv_widget_courses, R.id.layout_widget_empty)
                         bindLegacyTodayAdapter(context, appWidgetManager, widgetId, views)
                     }
                 }
-            } catch (_: Throwable) {
-                // 静默兜底，防止异常阻塞 Launcher 更新
+            } catch (e: Exception) {
+                Log.e("TodayScheduleWidget", "Failed to update today 4x2 widget", e)
             } finally {
                 pendingResult?.finish()
             }

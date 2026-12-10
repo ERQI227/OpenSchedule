@@ -48,14 +48,10 @@ class NextClassWidgetProvider : AppWidgetProvider() {
                     WidgetThemeHelper.applyCardBackground(
                         views = views,
                         bgViewId = R.id.iv_widget_bg,
-                        palette = palette,
-                        widthPx = 260,
-                        heightPx = 260,
-                        cornerRadiusPx = 36f
+                        palette = palette
                     )
                     views.setTextViewText(R.id.tv_next_badge, snapshot.badgeText)
                     views.setTextColor(R.id.tv_next_badge, palette.badgeText)
-                    views.setInt(R.id.tv_next_badge, "setBackgroundResource", palette.badgeBgRes)
                     views.setTextViewText(R.id.tv_next_week, snapshot.weekLabel)
                     views.setTextColor(R.id.tv_next_week, palette.textMuted)
                     views.setTextViewText(R.id.tv_next_course_name, snapshot.courseName)
